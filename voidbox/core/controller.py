@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import atexit
-import os
 import threading
 import time
 import uuid
@@ -15,12 +14,10 @@ from voidbox.core.event_bus import EventBus, utc_now_iso
 from voidbox.core.exporter import export_session_reports, resolve_export_roots
 from voidbox.core.heuristics import HeuristicEngine, is_benign_browser_process
 from voidbox.core.models import (
-    DnsQueryInfo,
     EventCategory,
     HeuristicRule,
     KillSwitchRecord,
     MemoryDumpResult,
-    NetworkConnInfo,
     ProcessInfo,
     SessionSummary,
     Severity,
@@ -30,7 +27,6 @@ from voidbox.core.models import (
     TargetConfig,
     TargetMetadata,
     TargetMode,
-    VerdictStatus,
 )
 from voidbox.core.paths import (
     get_app_dir,
@@ -75,6 +71,8 @@ class AnalysisController:
 
         self._lock = threading.RLock()
         self._stop_signal = threading.Event()
+        self._stopped_event = threading.Event()
+        self._stopped_event.set()
 
         self._running: bool = False
         self._stopping: bool = False
@@ -194,6 +192,7 @@ class AnalysisController:
             self._frozen = False
             self._tamper_handled = False
             self._stop_signal.clear()
+            self._stopped_event.clear()
 
             session_id = f"voidbox_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
             self._session_id = session_id
@@ -401,6 +400,7 @@ class AnalysisController:
         with self._lock:
             self._running = False
             self._stopping = False
+            self._stopped_event.set()
 
     def _lookup_process_name(self, pid: int) -> str:
         if self._process_mon is None:
@@ -851,10 +851,19 @@ class AnalysisController:
                     return self._last_summary
                 return SessionSummary(session_id="", started_iso="")
             if self._stopping:
+                wait_for_other = True
+            else:
+                wait_for_other = False
+                self._stopping = True
+                self._stop_signal.set()
+                cfg = self._config
+
+        if wait_for_other:
+            self._stopped_event.wait(timeout=8.0)
+            with self._lock:
+                if self._last_summary is not None:
+                    return self._last_summary
                 return self._build_summary_locked(running_now=False)
-            self._stopping = True
-            self._stop_signal.set()
-            cfg = self._config
 
         if cfg and cfg.auto_dump_on_stop and self._process_mon and self._process_mon.get_active_pids():
             try:
@@ -930,12 +939,12 @@ class AnalysisController:
         with self._lock:
             self._export_paths = list(written)
             self._last_summary = summary
+            self._stopped_event.set()
         return summary
 
     def get_session_snapshot(self) -> dict[str, Any]:
         """Return live state snapshot consumed every 100ms by VoidBoxMainWindow."""
         with self._lock:
-            cfg = self._config
             elapsed = self.event_bus.elapsed_ms() if self._running else self._duration_ms
             remaining_s: Optional[float] = None
             if self._running and self._timeout_deadline_perf is not None:

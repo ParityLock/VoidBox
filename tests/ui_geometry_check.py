@@ -376,7 +376,6 @@ def _child(scale: str, shots_dir: Path) -> dict:
 
     def run_checks(ctx):
         app.processEvents()
-        visible = [w for w in win.findChildren(type(win).__mro__[-2]) if False]  # placeholder
         leaves = []
         for cls in LEAF_TYPES:
             for w in win.findChildren(cls):

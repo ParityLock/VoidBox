@@ -169,15 +169,17 @@ class VoidBoxTestSuite(unittest.TestCase):
         export_dir.mkdir(parents=True, exist_ok=True)
 
         sample_script = sample_dir / "benign_probe.py"
+        marker_file = sample_dir / "dropped_note.txt"
         sample_script.write_text(
             (
                 "import os, subprocess, time\n"
                 "from pathlib import Path\n"
                 "marker_url = 'http://voidbox-test-marker.invalid/' + 'beacon'\n"
                 "marker_bytes = marker_url.encode('utf-8')\n"
-                "subprocess.run(['cmd', '/c', 'echo', 'voidbox_child'], check=False, creationflags=0x08000000)\n"
+                "child = subprocess.Popen(['cmd', '/k', 'echo voidbox_child'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)\n"
+                "time.sleep(0.4)\n"
                 "(Path(__file__).resolve().parent / 'dropped_note.txt').write_text('hello_voidbox', encoding='utf-8')\n"
-                "time.sleep(1.5)\n"
+                "time.sleep(3.0)\n"
             ),
             encoding="utf-8",
         )
@@ -187,7 +189,7 @@ class VoidBoxTestSuite(unittest.TestCase):
             mode=TargetMode.FILE,
             file_path=str(sample_script),
             working_dir=str(sample_dir),
-            timeout_seconds=8,
+            timeout_seconds=10,
             self_protect_enabled=True,
             auto_dump_on_stop=True,
             custom_export_dir=str(export_dir),
@@ -198,19 +200,18 @@ class VoidBoxTestSuite(unittest.TestCase):
         snap = controller.get_session_snapshot()
         self._cleanup_session_ids.append(snap["session_id"])
 
-        # Wait briefly so script finishes child spawn, file drop, and live memory scan
-        time.sleep(0.9)
-        dumps = controller.dump_memory_now()
-        all_urls = [u for d in dumps for u in d.urls]
-        self.assertIn("http://voidbox-test-marker.invalid/beacon", all_urls)
+        try:
+            # Wait deterministically until script allocates marker_url, spawns cmd, and drops file
+            ready_deadline = time.time() + 6.0
+            while time.time() < ready_deadline and not marker_file.is_file():
+                time.sleep(0.1)
+            self.assertTrue(marker_file.is_file(), "Mock script did not finish setup within 6s")
 
-        # Wait for script to exit cleanly or stop cleanly
-        deadline = time.time() + 6.0
-        while time.time() < deadline:
-            if not controller.get_session_snapshot()["running"]:
-                break
-            time.sleep(0.15)
-        summary = controller.stop_session(terminate_target=True, reason="Test complete")
+            dumps = controller.dump_memory_now()
+            all_urls = [u for d in dumps for u in d.urls]
+            self.assertIn("http://voidbox-test-marker.invalid/beacon", all_urls)
+        finally:
+            summary = controller.stop_session(terminate_target=True, reason="Test complete")
 
         proc_names = {p.name.lower() for p in summary.processes}
         self.assertTrue(any("python" in name for name in proc_names), proc_names)

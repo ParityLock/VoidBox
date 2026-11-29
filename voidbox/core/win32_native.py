@@ -8,7 +8,7 @@ import os
 import socket
 import struct
 from ctypes import wintypes
-from typing import IO, Any, Optional
+from typing import IO, Optional
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 ntdll = ctypes.WinDLL("ntdll", use_last_error=True)

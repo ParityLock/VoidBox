@@ -7,7 +7,6 @@ import multiprocessing
 import sys
 import time
 import traceback
-from pathlib import Path
 
 from voidbox import __version__
 from voidbox.core.models import TargetConfig, TargetMode

@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 
 from PyQt5.QtCore import Qt, QTimer, QUrl
-from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
+from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFontMetrics, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -68,10 +68,6 @@ from voidbox.gui.widgets import (
     WsbSetupWidget,
     format_elapsed_ms,
 )
-
-if TYPE_CHECKING:
-    from voidbox.core.controller import AnalysisController  # pragma: no cover
-
 
 _HASH_KEY_PATTERNS = ("hash", "md5", "sha1", "sha256", "sha512", "imphash", "ssdeep", "tlsh", "authentihash")
 _LONG_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
