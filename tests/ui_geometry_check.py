@@ -404,7 +404,6 @@ def _child(scale: str, shots_dir: Path) -> dict:
                 check_groupbox(g, ctx)
                 uniq.append(g)
         check_overlap(uniq, ctx)
-        del visible
 
     def make_current(tw: QTabWidget, idx: int):
         # ensure every ancestor tab page is current, then select idx
