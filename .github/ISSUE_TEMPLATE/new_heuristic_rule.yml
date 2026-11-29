@@ -1,0 +1,40 @@
+name: New Heuristic Rule
+description: Propose a new behavioral detection rule for RULES_CATALOG.
+title: "[Rule]: "
+labels: ["heuristics", "enhancement"]
+body:
+  - type: input
+    id: rule_name
+    attributes:
+      label: Proposed Rule ID & Title
+      placeholder: "e.g., DANG_MSHTA_JS_CRADLE - MSHTA Inline Script Execution"
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Verdict Tier
+      options:
+        - GOOD
+        - SUSPICIOUS
+        - DANGEROUS
+    validations:
+      required: true
+  - type: input
+    id: mitre
+    attributes:
+      label: MITRE ATT&CK Technique ID (optional)
+      placeholder: "e.g., T1218.005"
+  - type: textarea
+    id: logic
+    attributes:
+      label: Detection logic & telemetry source
+      description: Specify which EventCategory (PROCESS, FILE, REGISTRY, NETWORK, DNS, MEMORY, ETW) and pattern should trigger this rule.
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Example malicious trigger & benign false-positive considerations
+    validations:
+      required: true

@@ -1,0 +1,1947 @@
+"""Main PyQt5 behavioral sandbox window for VoidBox."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+from typing import TYPE_CHECKING, Any, Optional
+
+from PyQt5.QtCore import Qt, QTimer, QUrl
+from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStatusBar,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from voidbox.core.models import (
+    DnsQueryInfo,
+    EventCategory,
+    HeuristicHit,
+    KillSwitchRecord,
+    MemoryDumpResult,
+    NetworkConnInfo,
+    ProcessInfo,
+    Severity,
+    SystemDiff,
+    TamperAction,
+    TargetConfig,
+    TargetMetadata,
+    TargetMode,
+    TelemetryEvent,
+    VerdictStatus,
+    VerdictTransition,
+)
+from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
+from voidbox.gui.theme import DARK_QSS, SEVERITY_COLORS, VERDICT_COLORS
+from voidbox.gui.widgets import (
+    BlacklistDialog,
+    RulesReferenceDialog,
+    VerdictBanner,
+    WinRDeobfuscatorPanel,
+    WsbSetupWidget,
+    format_elapsed_ms,
+)
+
+if TYPE_CHECKING:
+    from voidbox.core.controller import AnalysisController  # pragma: no cover
+
+
+_HASH_KEY_PATTERNS = ("hash", "md5", "sha1", "sha256", "sha512", "imphash", "ssdeep", "tlsh", "authentihash")
+_LONG_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
+_MAX_GUI_EVENTS = 10000
+
+
+def _coerce_severity(sev: Any) -> Severity:
+    if isinstance(sev, Severity):
+        return sev
+    try:
+        return Severity(str(sev).upper())
+    except Exception:
+        return Severity.INFO
+
+
+def _coerce_category(cat: Any) -> EventCategory:
+    if isinstance(cat, EventCategory):
+        return cat
+    try:
+        return EventCategory(str(cat).upper())
+    except Exception:
+        return EventCategory.SYSTEM
+
+
+def _coerce_verdict(verdict: Any) -> VerdictStatus:
+    if isinstance(verdict, VerdictStatus):
+        return verdict
+    try:
+        return VerdictStatus(str(verdict).upper())
+    except Exception:
+        return VerdictStatus.IDLE
+
+
+def _is_hash_like(key: str, value: Any) -> bool:
+    key_l = key.lower()
+    if any(pat in key_l for pat in _HASH_KEY_PATTERNS):
+        return True
+    if isinstance(value, str) and _LONG_HEX_RE.match(value.strip()):
+        return True
+    return False
+
+
+def _format_metadata_text(metadata: Optional[TargetMetadata]) -> str:
+    """Format TargetMetadata for the Process Tree tab while omitting long cryptographic hashes."""
+    if metadata is None:
+        return "No target metadata captured yet.\nStart an analysis session to inspect target properties."
+
+    mode_str = metadata.mode.value if isinstance(metadata.mode, TargetMode) else str(metadata.mode)
+    lines = [
+        f"Display Name : {metadata.display_name or '(none)'}",
+        f"Mode         : {mode_str}",
+        f"Path         : {metadata.path or '(none)'}",
+        f"Extension    : {metadata.extension or '(none)'}",
+        f"Size         : {metadata.file_size_bytes:,} bytes",
+        f"Created      : {metadata.created_iso or '(unknown)'}",
+        f"Modified     : {metadata.modified_iso or '(unknown)'}",
+        f"Command Line : {metadata.command_line or '(none)'}",
+    ]
+
+    if metadata.pe_info:
+        pe_lines: list[str] = []
+        for k, v in metadata.pe_info.items():
+            if _is_hash_like(str(k), v):
+                continue
+            if isinstance(v, dict):
+                filtered_sub = {
+                    sk: sv for sk, sv in v.items() if not _is_hash_like(str(sk), sv)
+                }
+                if filtered_sub:
+                    pe_lines.append(f"  {k}: {filtered_sub}")
+            elif isinstance(v, list):
+                filtered_list = [x for x in v if not (isinstance(x, str) and _LONG_HEX_RE.match(x.strip()))]
+                if len(filtered_list) > 12:
+                    pe_lines.append(f"  {k}: [{len(filtered_list)} entries]")
+                else:
+                    pe_lines.append(f"  {k}: {filtered_list}")
+            else:
+                pe_lines.append(f"  {k}: {v}")
+        if pe_lines:
+            lines.append("PE Info (hashes omitted):")
+            lines.extend(pe_lines)
+
+    if metadata.winr_deobfuscated:
+        lines.append("Win+R Static Deobfuscation:")
+        for k, v in metadata.winr_deobfuscated.items():
+            if _is_hash_like(str(k), v):
+                continue
+            lines.append(f"  {k}: {v}")
+
+    if metadata.notes:
+        lines.append("Notes:")
+        for note in metadata.notes:
+            lines.append(f"  - {note}")
+
+    return "\n".join(lines)
+
+
+class VoidBoxMainWindow(QMainWindow):
+    """Primary dark cybersecurity GUI for controlling VoidBox and viewing live telemetry."""
+
+    def __init__(self, controller: Any, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.controller = controller
+
+        self.setWindowTitle("VoidBox - Sandboxed Behavioral Analyzer")
+        self.resize(1360, 860)
+        self.setMinimumSize(1080, 700)
+        self.setStyleSheet(DARK_QSS)
+        for base_dir in (get_meipass_dir(), get_app_dir()):
+            if base_dir is not None:
+                ico = base_dir / "assets" / "voidbox.ico"
+                if ico.is_file():
+                    self.setWindowIcon(QIcon(str(ico)))
+                    break
+
+        self._all_events: list[TelemetryEvent] = []
+        self._last_session_id: str = ""
+        self._last_running_state: Optional[tuple[bool, bool, bool]] = None
+        self._last_transitions_count: int = -1
+        self._last_hits_sig: Any = None
+        self._last_procs_sig: Any = None
+        self._last_metadata_sig: Any = None
+        self._last_conns_sig: Any = None
+        self._last_dns_sig: Any = None
+        self._last_dumps_sig: Any = None
+        self._last_diff_sig: Any = None
+        self._manual_dumps_cache: list[MemoryDumpResult] = []
+        self._latest_processes: list[ProcessInfo] = []
+
+        self._build_ui()
+        self._connect_signals()
+        self._update_control_buttons(running=False, frozen=False)
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(100)
+        self._poll_timer.timeout.connect(self._on_poll_tick)
+        self._poll_timer.start()
+
+        self._on_poll_tick()
+
+    # --- Layout helpers ---
+
+    _ROLE_OBJECT_NAMES = {
+        "primary": "PrimaryButton",
+        "success": "SuccessButton",
+        "warning": "WarningButton",
+        "danger": "DangerButton",
+    }
+
+    @classmethod
+    def _make_button(cls, text: str, tooltip: str, role: Optional[str] = None) -> QPushButton:
+        """Create a push button that sizes itself from its text (no fixed widths)."""
+        btn = QPushButton(text)
+        btn.setToolTip(tooltip)
+        btn.setStatusTip(tooltip)
+        if role:
+            btn.setProperty("role", role)
+            obj_name = cls._ROLE_OBJECT_NAMES.get(role)
+            if obj_name:
+                btn.setObjectName(obj_name)
+        btn.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
+        app = QApplication.instance()
+        fm = QFontMetrics(app.font()) if app is not None else btn.fontMetrics()
+        btn.setMinimumHeight(max(34, fm.height() + 16))
+        btn.setCursor(Qt.PointingHandCursor)
+        return btn
+
+    @staticmethod
+    def _configure_tab_widget(tabs: QTabWidget) -> None:
+        """Never elide or squeeze tab titles; scroll instead when space runs out."""
+        tabs.setElideMode(Qt.ElideNone)
+        tabs.setUsesScrollButtons(True)
+        bar = tabs.tabBar()
+        bar.setElideMode(Qt.ElideNone)
+        bar.setExpanding(False)
+        bar.setUsesScrollButtons(True)
+
+    @staticmethod
+    def _configure_combo(combo: QComboBox, tooltip: str, min_chars: int = 0) -> None:
+        """Let combos size to their longest item so text never runs under the arrow."""
+        combo.setToolTip(tooltip)
+        if min_chars > 0:
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(min_chars)
+        else:
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        combo.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+
+    @staticmethod
+    def _group_layout(group: QGroupBox, horizontal: bool = False) -> Any:
+        layout = QHBoxLayout(group) if horizontal else QVBoxLayout(group)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        return layout
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(12, 12, 12, 8)
+        main_layout.setSpacing(10)
+
+        # --- Control deck: Target & Launch | (Active Protection + Quick Actions) ---
+        controls = QWidget()
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(10)
+        controls_layout.addWidget(self._build_target_launch_group(), 3)
+
+        side_col = QVBoxLayout()
+        side_col.setSpacing(10)
+        side_col.addWidget(self._build_protection_group())
+        side_col.addWidget(self._build_quick_actions_group())
+        controls_layout.addLayout(side_col, 1)
+
+        # --- Results pane: verdict banner, kill-switch alert, telemetry tabs ---
+        results = QWidget()
+        results_layout = QVBoxLayout(results)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.setSpacing(8)
+
+        self.verdict_banner = VerdictBanner()
+        results_layout.addWidget(self.verdict_banner)
+
+        self.kill_switch_alert = QLabel("")
+        self.kill_switch_alert.setObjectName("KillSwitchAlert")
+        self.kill_switch_alert.setVisible(False)
+        self.kill_switch_alert.setWordWrap(True)
+        self.kill_switch_alert.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.kill_switch_alert.setToolTip("The self-protect kill-switch fired during this session.")
+        results_layout.addWidget(self.kill_switch_alert)
+
+        self.telemetry_tabs = QTabWidget()
+        self._configure_tab_widget(self.telemetry_tabs)
+        telemetry_pages = (
+            (self._build_timeline_verdict_tab(), "Timeline && Verdict",
+             "Live event timeline, verdict transitions and triggered heuristic rules"),
+            (self._build_process_tree_tab(), "Processes",
+             "Observed process hierarchy and target metadata"),
+            (self._build_network_dns_tab(), "Network && DNS",
+             "Live connections (block/unblock IPs) and DNS queries"),
+            (self._build_files_registry_tab(), "Files && Registry",
+             "File system and registry activity"),
+            (self._build_memory_evasion_tab(), "Memory && Evasion",
+             "Memory dumps, extracted IOCs and anti-VM / ETW evasion feed"),
+            (self._build_diff_sandbox_tab(), "System Diff && Sandbox",
+             "Before/after system diff and Windows Sandbox (.wsb) generator"),
+        )
+        for page, title, tip in telemetry_pages:
+            idx = self.telemetry_tabs.addTab(page, title)
+            self.telemetry_tabs.setTabToolTip(idx, tip)
+        results_layout.addWidget(self.telemetry_tabs, 1)
+
+        self.main_splitter = QSplitter(Qt.Vertical)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setHandleWidth(6)
+        self.main_splitter.addWidget(controls)
+        self.main_splitter.addWidget(results)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setSizes([310, 550])
+        main_layout.addWidget(self.main_splitter, 1)
+
+        self._build_menu_bar()
+
+        # Status Bar
+        status_bar = QStatusBar()
+        self.setStatusBar(status_bar)
+        self.session_status_label = QLabel("Session: (none)")
+        self.session_status_label.setObjectName("MutedLabel")
+        self.session_status_label.setToolTip("Identifier of the current analysis session")
+        status_bar.addPermanentWidget(self.session_status_label)
+        status_bar.showMessage("VoidBox ready.")
+
+    def _build_target_launch_group(self) -> QGroupBox:
+        group = QGroupBox("Target && Launch")
+        layout = self._group_layout(group)
+
+        self.target_mode_tabs = QTabWidget()
+        self._configure_tab_widget(self.target_mode_tabs)
+        self.target_mode_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        idx = self.target_mode_tabs.addTab(self._build_file_target_tab(), "Executable / Script")
+        self.target_mode_tabs.setTabToolTip(idx, "Analyze an executable or script file")
+        self.winr_panel = WinRDeobfuscatorPanel()
+        winr_scroll = QScrollArea()
+        winr_scroll.setWidgetResizable(True)
+        winr_scroll.setFrameShape(QFrame.NoFrame)
+        winr_scroll.setWidget(self.winr_panel)
+        idx = self.target_mode_tabs.addTab(winr_scroll, "Win+R Command")
+        self.target_mode_tabs.setTabToolTip(
+            idx, "Analyze a pasted Win+R / 'fake CAPTCHA' scam command (deobfuscated before launch)"
+        )
+        layout.addWidget(self.target_mode_tabs, 1)
+
+        launch_row = QHBoxLayout()
+        launch_row.setSpacing(6)
+
+        timeout_label = QLabel("Timeout")
+        self.timeout_combo = QComboBox()
+        for label, secs in (("30 s", 30), ("60 s", 60), ("120 s", 120), ("300 s", 300), ("Unlimited", 0)):
+            self.timeout_combo.addItem(label, secs)
+        self.timeout_combo.setCurrentIndex(2)  # 120s default
+        self._configure_combo(
+            self.timeout_combo,
+            "Automatically stop the session and export the report after this time",
+            min_chars=12,
+        )
+        timeout_label.setBuddy(self.timeout_combo)
+        timeout_label.setToolTip(self.timeout_combo.toolTip())
+        launch_row.addWidget(timeout_label)
+        launch_row.addWidget(self.timeout_combo)
+
+        self.extend_timeout_buttons: list[tuple[QPushButton, int]] = []
+        for ext_label, ext_secs in (("+15s", 15), ("+30s", 30), ("+1m", 60), ("+5m", 300)):
+            ext_btn = self._make_button(
+                ext_label,
+                f"Add {ext_label} to the active session timeout without restarting",
+            )
+            ext_btn.setProperty("compact", True)
+            ext_btn.setEnabled(False)
+            launch_row.addWidget(ext_btn)
+            self.extend_timeout_buttons.append((ext_btn, ext_secs))
+
+        launch_row.addStretch(1)
+
+        self.btn_start = self._make_button(
+            "Start Analysis",
+            "Launch the target in the monitored sandbox and start collecting telemetry",
+            "primary",
+        )
+        launch_row.addWidget(self.btn_start)
+        layout.addLayout(launch_row)
+
+        session_row = QHBoxLayout()
+        session_row.setSpacing(6)
+        self.btn_freeze = self._make_button(
+            "Freeze", "Suspend all target processes (they can be resumed later)", "warning"
+        )
+        self.btn_resume = self._make_button("Resume", "Resume the frozen target processes", "success")
+        self.btn_stop_export = self._make_button(
+            "Stop && Export",
+            "Stop the session, terminate the target and export the full report",
+            "warning",
+        )
+        self.btn_force_kill = self._make_button(
+            "Force Kill", "Immediately terminate the whole target process tree", "danger"
+        )
+        for btn in (self.btn_freeze, self.btn_resume, self.btn_stop_export, self.btn_force_kill):
+            session_row.addWidget(btn)
+        session_row.addStretch(1)
+
+        layout.addLayout(session_row)
+        return group
+
+    def _build_protection_group(self) -> QGroupBox:
+        group = QGroupBox("Active Protection")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+
+        self.chk_block_outbound = QCheckBox("Block all outbound traffic")
+        self.chk_block_outbound.setToolTip(
+            "Add firewall rules that block every outbound connection as soon as the target starts"
+        )
+        self.chk_strict_lockdown = QCheckBox("Strict network lockdown")
+        self.chk_strict_lockdown.setToolTip(
+            "Strict sandbox network lockdown: only explicitly allowed traffic may leave the sandbox"
+        )
+        self.chk_self_protect = QCheckBox("Self-protect kill-switch")
+        self.chk_self_protect.setToolTip(
+            "Watch for tampering with VoidBox itself (debuggers, process kills, injection) and react automatically"
+        )
+        self.chk_self_protect.setChecked(True)
+        for chk in (self.chk_block_outbound, self.chk_strict_lockdown, self.chk_self_protect):
+            layout.addWidget(chk)
+
+        tamper_label = QLabel("Tamper action")
+        tamper_label.setObjectName("MutedLabel")
+        self.tamper_action_combo = QComboBox()
+        self.tamper_action_combo.addItem("Freeze + Dump + Kill", TamperAction.FREEZE_DUMP_KILL)
+        self.tamper_action_combo.addItem("Freeze Only", TamperAction.FREEZE_ONLY)
+        self.tamper_action_combo.addItem("Force Kill", TamperAction.FORCE_KILL)
+        self._configure_combo(
+            self.tamper_action_combo, "What the kill-switch does to the target when tampering is detected"
+        )
+        tamper_label.setBuddy(self.tamper_action_combo)
+        tamper_label.setToolTip(self.tamper_action_combo.toolTip())
+        self.chk_self_protect.toggled.connect(self.tamper_action_combo.setEnabled)
+        self.chk_self_protect.toggled.connect(tamper_label.setEnabled)
+        layout.addWidget(tamper_label)
+        layout.addWidget(self.tamper_action_combo)
+        return group
+
+    def _build_quick_actions_group(self) -> QGroupBox:
+        group = QGroupBox("Quick Actions")
+        grid = QGridLayout(group)
+        grid.setContentsMargins(10, 8, 10, 8)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+
+        self.btn_save_report = self._make_button(
+            "Save Report", "Export the current session report to disk now (Ctrl+S)"
+        )
+        self.btn_open_logs = self._make_button(
+            "Open Logs", "Open the folder that contains session logs and exported reports"
+        )
+        self.btn_blacklist = self._make_button(
+            "IP Blacklist", "View and edit the firewall IP blacklist"
+        )
+        self.btn_rules = self._make_button(
+            "Rules", "Browse heuristic detection rules with examples"
+        )
+        for i, btn in enumerate((self.btn_save_report, self.btn_open_logs, self.btn_blacklist, self.btn_rules)):
+            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            grid.addWidget(btn, i // 2, i % 2)
+        grid.setRowMinimumHeight(0, 34)
+        grid.setRowMinimumHeight(1, 34)
+        return group
+
+    def _build_menu_bar(self) -> None:
+        bar = self.menuBar()
+
+        file_menu = bar.addMenu("&File")
+        act_save = file_menu.addAction("Save Report Now")
+        act_save.setShortcut(QKeySequence.Save)
+        act_save.setStatusTip(self.btn_save_report.toolTip())
+        act_save.triggered.connect(self._on_save_report_clicked)
+        act_logs = file_menu.addAction("Open Logs Folder")
+        act_logs.setStatusTip(self.btn_open_logs.toolTip())
+        act_logs.triggered.connect(self._on_open_logs_clicked)
+        file_menu.addSeparator()
+        act_exit = file_menu.addAction("Exit")
+        act_exit.setShortcut(QKeySequence("Ctrl+Q"))
+        act_exit.triggered.connect(self.close)
+
+        tools_menu = bar.addMenu("&Tools")
+        act_blacklist = tools_menu.addAction("Firewall Blacklist...")
+        act_blacklist.setStatusTip(self.btn_blacklist.toolTip())
+        act_blacklist.triggered.connect(self._on_blacklist_clicked)
+        act_rules = tools_menu.addAction("Rules && Examples...")
+        act_rules.setStatusTip(self.btn_rules.toolTip())
+        act_rules.triggered.connect(self._on_rules_clicked)
+        tools_menu.addSeparator()
+        act_dump = tools_menu.addAction("Dump Memory Now")
+        act_dump.setStatusTip(self.btn_dump_memory.toolTip())
+        act_dump.triggered.connect(self._on_dump_memory_clicked)
+
+    def _build_file_target_tab(self) -> QWidget:
+        tab = QWidget()
+        grid = QGridLayout(tab)
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+
+        self.file_path_edit = QLineEdit()
+        self.file_path_edit.setObjectName("MonospaceInput")
+        self.file_path_edit.setPlaceholderText(".exe, .ps1, .bat, .cmd, .vbs, .js, .hta, .py, .msi")
+        self.file_path_edit.setToolTip("Full path of the executable or script to analyze")
+        self.file_path_edit.setClearButtonEnabled(True)
+        self.browse_file_btn = self._make_button("Browse...", "Pick the target file")
+
+        self.args_edit = QLineEdit()
+        self.args_edit.setObjectName("MonospaceInput")
+        self.args_edit.setPlaceholderText("Optional")
+        self.args_edit.setToolTip("Optional command-line arguments passed to the target")
+        self.args_edit.setClearButtonEnabled(True)
+
+        self.workdir_edit = QLineEdit()
+        self.workdir_edit.setObjectName("MonospaceInput")
+        self.workdir_edit.setPlaceholderText("Optional (defaults to the target's folder)")
+        self.workdir_edit.setToolTip("Working directory for the target process")
+        self.workdir_edit.setClearButtonEnabled(True)
+        self.browse_workdir_btn = self._make_button("Browse...", "Pick the working directory")
+
+        rows = (
+            ("File", self.file_path_edit, self.browse_file_btn),
+            ("Arguments", self.args_edit, None),
+            ("Working dir", self.workdir_edit, self.browse_workdir_btn),
+        )
+        for row, (text, edit, btn) in enumerate(rows):
+            label = QLabel(text)
+            label.setBuddy(edit)
+            grid.addWidget(label, row, 0)
+            grid.addWidget(edit, row, 1)
+            if btn is not None:
+                grid.addWidget(btn, row, 2)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(len(rows), 1)
+        return tab
+    def _build_timeline_verdict_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        splitter = QSplitter(Qt.Horizontal)
+
+        # Left: Live Telemetry Timeline
+        left_widget = QWidget()
+        left_layout = QVBoxLayout(left_widget)
+        left_layout.setContentsMargins(0, 0, 4, 0)
+        left_layout.setSpacing(8)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        cat_label = QLabel("Category")
+        self.timeline_category_combo = QComboBox()
+        self.timeline_category_combo.addItem("ALL", "ALL")
+        for cat in EventCategory:
+            self.timeline_category_combo.addItem(cat.value, cat.value)
+        self._configure_combo(
+            self.timeline_category_combo, "Filter live timeline events by telemetry category"
+        )
+        cat_label.setBuddy(self.timeline_category_combo)
+        filter_row.addWidget(cat_label)
+        filter_row.addWidget(self.timeline_category_combo)
+
+        self.timeline_search_edit = QLineEdit()
+        self.timeline_search_edit.setPlaceholderText(
+            "Search PID, process, action, target, or summary..."
+        )
+        self.timeline_search_edit.setToolTip(
+            "Filter timeline rows by substring across PID, process, action, target, or summary"
+        )
+        self.timeline_search_edit.setClearButtonEnabled(True)
+        filter_row.addWidget(self.timeline_search_edit, 1)
+
+        self.btn_clear_filters = self._make_button(
+            "Clear", "Reset category filter and search text"
+        )
+        self.chk_autoscroll = QCheckBox("Auto-scroll")
+        self.chk_autoscroll.setToolTip("Automatically scroll the timeline to the newest event")
+        self.chk_autoscroll.setChecked(True)
+        filter_row.addWidget(self.btn_clear_filters)
+        filter_row.addWidget(self.chk_autoscroll)
+
+        self.timeline_table = QTableWidget(0, 7)
+        self.timeline_table.setHorizontalHeaderLabels(
+            ["Time", "Severity", "Category", "PID", "Process", "Action", "Target / Summary"]
+        )
+        self._configure_readonly_table(self.timeline_table)
+        hdr = self.timeline_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(6, QHeaderView.Stretch)
+
+        left_layout.addLayout(filter_row)
+        left_layout.addWidget(self.timeline_table, 1)
+
+        # Right: Verdict Transitions + Triggered Heuristics
+        right_splitter = QSplitter(Qt.Vertical)
+
+        trans_group = QGroupBox("Live Verdict Transitions")
+        trans_layout = self._group_layout(trans_group)
+        self.transitions_table = QTableWidget(0, 6)
+        self.transitions_table.setHorizontalHeaderLabels(
+            ["Time", "From", "To", "Score", "Rule", "Reason"]
+        )
+        self._configure_readonly_table(self.transitions_table)
+        t_hdr = self.transitions_table.horizontalHeader()
+        t_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        t_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        t_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        t_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        t_hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        t_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        trans_layout.addWidget(self.transitions_table)
+
+        hits_group = QGroupBox("Triggered Heuristic Rules")
+        hits_layout = self._group_layout(hits_group)
+        self.hits_table = QTableWidget(0, 5)
+        self.hits_table.setHorizontalHeaderLabels(
+            ["Rule ID", "Tier", "Delta", "Hits", "Title / Evidence"]
+        )
+        self._configure_readonly_table(self.hits_table)
+        h_hdr = self.hits_table.horizontalHeader()
+        h_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        h_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        h_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        h_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        h_hdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        hits_layout.addWidget(self.hits_table)
+
+        right_splitter.addWidget(trans_group)
+        right_splitter.addWidget(hits_group)
+        right_splitter.setSizes([200, 260])
+
+        splitter.addWidget(left_widget)
+        splitter.addWidget(right_splitter)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([760, 480])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    def _build_process_tree_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        splitter = QSplitter(Qt.Vertical)
+
+        proc_group = QGroupBox("Observed Process Hierarchy")
+        proc_layout = self._group_layout(proc_group)
+        self.process_tree = QTreeWidget()
+        self.process_tree.setHeaderLabels(["PID", "PPID", "Name", "Status", "Executable", "Command Line"])
+        self.process_tree.setAlternatingRowColors(True)
+        self.process_tree.setSelectionBehavior(QAbstractItemView.SelectRows)
+        p_hdr = self.process_tree.header()
+        p_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        p_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        p_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        p_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        p_hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        p_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        proc_layout.addWidget(self.process_tree)
+
+        meta_group = QGroupBox("Target Metadata (Hashes Omitted)")
+        meta_layout = self._group_layout(meta_group)
+        self.metadata_view = QPlainTextEdit()
+        self.metadata_view.setObjectName("MonospaceView")
+        self.metadata_view.setReadOnly(True)
+        self.metadata_view.setPlainText(_format_metadata_text(None))
+        meta_layout.addWidget(self.metadata_view)
+
+        splitter.addWidget(proc_group)
+        splitter.addWidget(meta_group)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([340, 200])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    def _build_network_dns_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        splitter = QSplitter(Qt.Vertical)
+
+        # Top: Connections + Inline Block/Unblock controls
+        conn_group = QGroupBox("Live Network Connections")
+        conn_layout = self._group_layout(conn_group)
+
+        net_bar = QHBoxLayout()
+        net_bar.setSpacing(6)
+        self.btn_block_ip = self._make_button(
+            "Block IP",
+            "Block traffic to/from the selected connection's remote IP in Windows Firewall",
+            "danger",
+        )
+        self.btn_unblock_ip = self._make_button(
+            "Unblock IP",
+            "Remove the firewall block rule for the selected connection's remote IP",
+        )
+        self.net_hint_label = QLabel("Select or right-click a row to block/unblock its remote IP.")
+        self.net_hint_label.setObjectName("MutedLabel")
+        net_bar.addWidget(self.btn_block_ip)
+        net_bar.addWidget(self.btn_unblock_ip)
+        net_bar.addWidget(self.net_hint_label, 1)
+
+        self.connections_table = QTableWidget(0, 9)
+        self.connections_table.setHorizontalHeaderLabels(
+            ["PID", "Process", "Proto", "Local", "Remote IP", "Port", "Domain", "State", "Status"]
+        )
+        self._configure_readonly_table(self.connections_table)
+        self.connections_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        c_hdr = self.connections_table.horizontalHeader()
+        for idx in range(6):
+            c_hdr.setSectionResizeMode(idx, QHeaderView.ResizeToContents)
+        c_hdr.setSectionResizeMode(6, QHeaderView.Stretch)
+        c_hdr.setSectionResizeMode(7, QHeaderView.ResizeToContents)
+        c_hdr.setSectionResizeMode(8, QHeaderView.ResizeToContents)
+
+        conn_layout.addLayout(net_bar)
+        conn_layout.addWidget(self.connections_table, 1)
+
+        # Bottom: DNS Queries
+        dns_group = QGroupBox("Live DNS Queries")
+        dns_layout = self._group_layout(dns_group)
+        self.dns_table = QTableWidget(0, 4)
+        self.dns_table.setHorizontalHeaderLabels(["Domain", "Record Type", "Resolved IPs", "First Seen"])
+        self._configure_readonly_table(self.dns_table)
+        d_hdr = self.dns_table.horizontalHeader()
+        d_hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        d_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        d_hdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        d_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        dns_layout.addWidget(self.dns_table)
+
+        splitter.addWidget(conn_group)
+        splitter.addWidget(dns_group)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([300, 200])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    def _build_files_registry_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        splitter = QSplitter(Qt.Vertical)
+
+        file_group = QGroupBox("File Watchdog Events")
+        file_layout = self._group_layout(file_group)
+        self.file_table = QTableWidget(0, 4)
+        self.file_table.setHorizontalHeaderLabels(["Time", "Severity", "Action", "Path"])
+        self._configure_readonly_table(self.file_table)
+        f_hdr = self.file_table.horizontalHeader()
+        f_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        f_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        f_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        f_hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        file_layout.addWidget(self.file_table)
+
+        reg_group = QGroupBox("Registry Watcher Events")
+        reg_layout = self._group_layout(reg_group)
+        self.registry_table = QTableWidget(0, 4)
+        self.registry_table.setHorizontalHeaderLabels(["Time", "Severity", "Action", "Key & Value"])
+        self._configure_readonly_table(self.registry_table)
+        r_hdr = self.registry_table.horizontalHeader()
+        r_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        r_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        r_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        r_hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        reg_layout.addWidget(self.registry_table)
+
+        splitter.addWidget(file_group)
+        splitter.addWidget(reg_group)
+        splitter.setSizes([260, 260])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    def _build_memory_evasion_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(8)
+        proc_filter_label = QLabel("Process")
+        self.mem_process_combo = QComboBox()
+        self.mem_process_combo.addItem("All Target Processes", None)
+        self._configure_combo(
+            self.mem_process_combo,
+            "Filter extracted memory indicators by target process",
+            min_chars=22,
+        )
+        proc_filter_label.setBuddy(self.mem_process_combo)
+        action_bar.addWidget(proc_filter_label)
+        action_bar.addWidget(self.mem_process_combo)
+
+        self.btn_dump_memory = self._make_button(
+            "Dump Memory",
+            "Scan target process memory now and extract strings, URLs, IPs and payloads",
+            "primary",
+        )
+        action_bar.addWidget(self.btn_dump_memory)
+
+        self.mem_status_label = QLabel("No memory dumps captured yet.")
+        self.mem_status_label.setObjectName("MutedLabel")
+        action_bar.addWidget(self.mem_status_label, 1)
+
+        layout.addLayout(action_bar)
+
+        splitter = QSplitter(Qt.Vertical)
+
+        ioc_group = QGroupBox("Categorized Memory IOCs")
+        ioc_layout = self._group_layout(ioc_group)
+        self.memory_ioc_tree = QTreeWidget()
+        self.memory_ioc_tree.setHeaderLabels(["Category / Extracted Indicator", "PID / Process", "Notes"])
+        self.memory_ioc_tree.setAlternatingRowColors(True)
+        m_hdr = self.memory_ioc_tree.header()
+        m_hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        m_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        m_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        ioc_layout.addWidget(self.memory_ioc_tree)
+
+        evasion_group = QGroupBox("Anti-VM Evasion && ETW / Sysmon / PowerShell 4104 Feed")
+        evasion_layout = self._group_layout(evasion_group)
+        self.evasion_feed_table = QTableWidget(0, 6)
+        self.evasion_feed_table.setHorizontalHeaderLabels(
+            ["Time", "Category", "Severity", "PID / Process", "Action", "Details"]
+        )
+        self._configure_readonly_table(self.evasion_feed_table)
+        e_hdr = self.evasion_feed_table.horizontalHeader()
+        e_hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        e_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        e_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        e_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        e_hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        e_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        evasion_layout.addWidget(self.evasion_feed_table)
+
+        splitter.addWidget(ioc_group)
+        splitter.addWidget(evasion_group)
+        splitter.setSizes([280, 220])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    def _build_diff_sandbox_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        splitter = QSplitter(Qt.Horizontal)
+
+        diff_group = QGroupBox("Before / After System Diff")
+        diff_layout = self._group_layout(diff_group)
+        self.diff_tree = QTreeWidget()
+        self.diff_tree.setHeaderLabels(["Diff Category / Artifact", "Summary"])
+        self.diff_tree.setAlternatingRowColors(True)
+        d_hdr = self.diff_tree.header()
+        d_hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        d_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self._render_system_diff(None)
+        diff_layout.addWidget(self.diff_tree)
+
+        sandbox_group = QGroupBox("Host Windows Sandbox Generator")
+        sandbox_layout = self._group_layout(sandbox_group)
+        self.wsb_widget = WsbSetupWidget()
+        sandbox_layout.addWidget(self.wsb_widget)
+
+        splitter.addWidget(diff_group)
+        splitter.addWidget(sandbox_group)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([600, 620])
+
+        layout.addWidget(splitter, 1)
+        return tab
+
+    @staticmethod
+    def _configure_readonly_table(table: QTableWidget) -> None:
+        table.setAlternatingRowColors(True)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(26)
+
+    def _connect_signals(self) -> None:
+        self.browse_file_btn.clicked.connect(self._on_browse_file)
+        self.browse_workdir_btn.clicked.connect(self._on_browse_workdir)
+
+        self.btn_start.clicked.connect(self._on_start_clicked)
+        self.btn_freeze.clicked.connect(self._on_freeze_clicked)
+        self.btn_resume.clicked.connect(self._on_resume_clicked)
+        self.btn_force_kill.clicked.connect(self._on_force_kill_clicked)
+        self.btn_stop_export.clicked.connect(self._on_stop_clicked)
+        self.btn_save_report.clicked.connect(self._on_save_report_clicked)
+        self.btn_open_logs.clicked.connect(self._on_open_logs_clicked)
+        self.btn_rules.clicked.connect(self._on_rules_clicked)
+        self.btn_blacklist.clicked.connect(self._on_blacklist_clicked)
+
+        self.timeline_category_combo.currentIndexChanged.connect(self._rebuild_timeline_table)
+        self.timeline_search_edit.textChanged.connect(self._rebuild_timeline_table)
+        self.btn_clear_filters.clicked.connect(self._on_clear_filters)
+
+        self.btn_block_ip.clicked.connect(self._on_block_selected_ip)
+        self.btn_unblock_ip.clicked.connect(self._on_unblock_selected_ip)
+        self.connections_table.customContextMenuRequested.connect(self._on_conn_context_menu)
+
+        self.btn_dump_memory.clicked.connect(self._on_dump_memory_clicked)
+        self.mem_process_combo.currentIndexChanged.connect(self._on_mem_filter_changed)
+
+        for ext_btn, ext_secs in self.extend_timeout_buttons:
+            ext_btn.clicked.connect(lambda _checked=False, s=ext_secs: self._on_extend_timeout_clicked(s))
+
+    def _update_control_buttons(self, running: bool, frozen: bool, has_timeout: bool = False) -> None:
+        state = (bool(running), bool(frozen), bool(has_timeout))
+        if self._last_running_state == state:
+            return
+        self._last_running_state = state
+
+        self.btn_start.setEnabled(not running)
+        self.btn_freeze.setEnabled(running and not frozen)
+        self.btn_resume.setEnabled(running and frozen)
+        self.btn_force_kill.setEnabled(running)
+        self.btn_stop_export.setEnabled(running)
+        self.timeout_combo.setEnabled(not running)
+        can_extend = running and has_timeout
+        for ext_btn, _ in self.extend_timeout_buttons:
+            ext_btn.setEnabled(can_extend)
+
+    def _on_browse_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Target Executable or Script",
+            self.file_path_edit.text().strip() or "",
+            "Executables & Scripts (*.exe *.ps1 *.bat *.cmd *.vbs *.js *.hta *.py *.msi);;All Files (*)",
+        )
+        if path:
+            norm = os.path.normpath(path)
+            self.file_path_edit.setText(norm)
+            if not self.workdir_edit.text().strip():
+                self.workdir_edit.setText(str(Path(norm).parent))
+
+    def _on_browse_workdir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select Working Directory",
+            self.workdir_edit.text().strip() or "",
+        )
+        if chosen:
+            self.workdir_edit.setText(os.path.normpath(chosen))
+
+    def _build_target_config(self) -> Optional[TargetConfig]:
+        timeout_seconds = int(self.timeout_combo.currentData() or 0)
+        tamper_action = self.tamper_action_combo.currentData()
+        if not isinstance(tamper_action, TamperAction):
+            tamper_action = TamperAction.FREEZE_DUMP_KILL
+
+        if self.target_mode_tabs.currentIndex() == 0:
+            file_path = self.file_path_edit.text().strip()
+            if not file_path:
+                QMessageBox.warning(
+                    self,
+                    "Missing Target File",
+                    "Please enter or browse to an executable or script file before starting analysis.",
+                )
+                return None
+            return TargetConfig(
+                mode=TargetMode.FILE,
+                file_path=file_path,
+                arguments=self.args_edit.text().strip(),
+                working_dir=self.workdir_edit.text().strip(),
+                timeout_seconds=timeout_seconds,
+                block_outbound_on_start=self.chk_block_outbound.isChecked(),
+                strict_sandbox_net_lockdown=self.chk_strict_lockdown.isChecked(),
+                self_protect_enabled=self.chk_self_protect.isChecked(),
+                tamper_action=tamper_action,
+            )
+
+        winr_cmd = self.winr_panel.get_command().strip()
+        if not winr_cmd:
+            QMessageBox.warning(
+                self,
+                "Missing Win+R Command",
+                "Please paste a Win+R command to analyze before starting.",
+            )
+            return None
+        return TargetConfig(
+            mode=TargetMode.WIN_R,
+            winr_command=winr_cmd,
+            timeout_seconds=timeout_seconds,
+            block_outbound_on_start=self.chk_block_outbound.isChecked(),
+            strict_sandbox_net_lockdown=self.chk_strict_lockdown.isChecked(),
+            self_protect_enabled=self.chk_self_protect.isChecked(),
+            tamper_action=tamper_action,
+        )
+
+    def _clear_session_views(self) -> None:
+        self._all_events.clear()
+        self._manual_dumps_cache.clear()
+        self._latest_processes.clear()
+        self._last_transitions_count = -1
+        self._last_hits_sig = None
+        self._last_procs_sig = None
+        self._last_metadata_sig = None
+        self._last_conns_sig = None
+        self._last_dns_sig = None
+        self._last_dumps_sig = None
+        self._last_diff_sig = None
+
+        self.timeline_table.setRowCount(0)
+        self.transitions_table.setRowCount(0)
+        self.hits_table.setRowCount(0)
+        self.process_tree.clear()
+        self.metadata_view.setPlainText(_format_metadata_text(None))
+        self.connections_table.setRowCount(0)
+        self.dns_table.setRowCount(0)
+        self.file_table.setRowCount(0)
+        self.registry_table.setRowCount(0)
+        self.memory_ioc_tree.clear()
+        self.evasion_feed_table.setRowCount(0)
+        self.mem_status_label.setText("No memory dumps captured yet.")
+        self.kill_switch_alert.setVisible(False)
+        self.kill_switch_alert.setText("")
+        self._render_system_diff(None)
+
+    def _on_start_clicked(self) -> None:
+        config = self._build_target_config()
+        if config is None:
+            return
+
+        if config.mode == TargetMode.WIN_R:
+            self.winr_panel.analyze_command()
+
+        self._clear_session_views()
+        try:
+            ok, msg = self.controller.start_session(config)
+        except Exception as exc:
+            QMessageBox.critical(self, "Launch Error", f"Failed to start analysis session:\n{exc}")
+            return
+
+        if not ok:
+            self.statusBar().showMessage(f"Launch failed: {msg}")
+            QMessageBox.warning(self, "Launch Failed", msg or "Could not start analysis session.")
+            return
+
+        self.statusBar().showMessage(msg or "Analysis session started.")
+        self._on_poll_tick()
+
+    def _on_extend_timeout_clicked(self, delta_seconds: int) -> None:
+        try:
+            ok, msg = self.controller.extend_timeout(delta_seconds)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Extend timeout error: {exc}")
+            return
+        self.statusBar().showMessage(msg or (f"Extended timeout by +{delta_seconds}s." if ok else "Could not extend timeout."))
+        self._on_poll_tick()
+
+    def _on_freeze_clicked(self) -> None:
+        try:
+            ok, msg = self.controller.freeze_target()
+        except Exception as exc:
+            self.statusBar().showMessage(f"Freeze error: {exc}")
+            return
+        self.statusBar().showMessage(msg or ("Target frozen." if ok else "Freeze failed."))
+        if not ok:
+            QMessageBox.warning(self, "Freeze Failed", msg or "Could not freeze target.")
+        self._on_poll_tick()
+
+    def _on_resume_clicked(self) -> None:
+        try:
+            ok, msg = self.controller.resume_target()
+        except Exception as exc:
+            self.statusBar().showMessage(f"Resume error: {exc}")
+            return
+        self.statusBar().showMessage(msg or ("Target resumed." if ok else "Resume failed."))
+        if not ok:
+            QMessageBox.warning(self, "Resume Failed", msg or "Could not resume target.")
+        self._on_poll_tick()
+
+    def _on_force_kill_clicked(self) -> None:
+        try:
+            ok, msg = self.controller.force_kill_target()
+        except Exception as exc:
+            self.statusBar().showMessage(f"Force kill error: {exc}")
+            return
+        self.statusBar().showMessage(msg or ("Target killed." if ok else "Force kill failed."))
+        if not ok:
+            QMessageBox.warning(self, "Force Kill Failed", msg or "Could not force kill target.")
+        self._on_poll_tick()
+
+    def _on_stop_clicked(self) -> None:
+        try:
+            summary = self.controller.stop_session()
+        except Exception as exc:
+            QMessageBox.warning(self, "Stop Session Error", f"Error while stopping session:\n{exc}")
+            return
+        self._on_poll_tick()
+        exported = getattr(summary, "export_paths", None) or []
+        if exported:
+            self.statusBar().showMessage(f"Session stopped. Exported {len(exported)} report file(s): {exported[0]}")
+        else:
+            self.statusBar().showMessage("Session stopped and finalized.")
+
+    def _on_save_report_clicked(self) -> None:
+        try:
+            paths = self.controller.save_report_now() or []
+        except Exception as exc:
+            QMessageBox.warning(self, "Save Report Error", f"Failed to save report:\n{exc}")
+            return
+
+        if paths:
+            self.statusBar().showMessage(f"Saved {len(paths)} report file(s): {paths[0]}")
+            QMessageBox.information(
+                self,
+                "Reports Saved",
+                "Saved VoidBox report files:\n\n" + "\n".join(str(p) for p in paths),
+            )
+        else:
+            self.statusBar().showMessage("No active or completed session data available to export yet.")
+
+    def _on_open_logs_clicked(self) -> None:
+        dirs: list[str] = []
+        try:
+            dirs = list(self.controller.get_report_dirs() or [])
+        except Exception:
+            dirs = []
+
+        target_dir: Optional[Path] = None
+        for d in dirs:
+            if not d:
+                continue
+            p = Path(d)
+            if p.exists() and p.is_dir():
+                target_dir = p
+                break
+        if target_dir is None and dirs:
+            try:
+                p = Path(dirs[0])
+                p.mkdir(parents=True, exist_ok=True)
+                target_dir = p
+            except Exception:
+                target_dir = None
+        if target_dir is None:
+            target_dir = get_writable_data_dir()
+
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(target_dir)))
+        if not opened and hasattr(os, "startfile"):
+            try:
+                os.startfile(str(target_dir))  # type: ignore[attr-defined]
+                opened = True
+            except Exception:
+                opened = False
+        self.statusBar().showMessage(
+            f"Opened logs folder: {target_dir}" if opened else f"Logs folder path: {target_dir}"
+        )
+
+    def _on_rules_clicked(self) -> None:
+        try:
+            rules = self.controller.get_rules_catalog() or []
+        except Exception as exc:
+            QMessageBox.warning(self, "Rules Error", f"Failed to load rules catalog:\n{exc}")
+            return
+        dlg = RulesReferenceDialog(rules, self)
+        dlg.exec_()
+
+    def _on_blacklist_clicked(self) -> None:
+        dlg = BlacklistDialog(self.controller, self)
+        dlg.exec_()
+        self._on_poll_tick()
+
+    def _on_clear_filters(self) -> None:
+        self.timeline_category_combo.setCurrentIndex(0)
+        self.timeline_search_edit.clear()
+
+    def _selected_connection_ip(self) -> tuple[str, str]:
+        row = self.connections_table.currentRow()
+        if row < 0:
+            return "", ""
+        ip_item = self.connections_table.item(row, 4)
+        pid_item = self.connections_table.item(row, 0)
+        proc_item = self.connections_table.item(row, 1)
+        ip = ip_item.text().strip() if ip_item else ""
+        ctx = ""
+        if pid_item or proc_item:
+            ctx = f"PID {pid_item.text().strip() if pid_item else '?'} ({proc_item.text().strip() if proc_item else '?'})"
+        return ip, ctx
+
+    def _on_block_selected_ip(self) -> None:
+        ip, ctx = self._selected_connection_ip()
+        if not ip or ip in ("0.0.0.0", "::", "*"):
+            self.statusBar().showMessage("Select a valid remote IP connection row to block.")
+            return
+        reason = f"Manual GUI block from {ctx}" if ctx else "Manual GUI block"
+        try:
+            ok, msg = self.controller.block_ip(ip, reason=reason)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Block IP error: {exc}")
+            return
+        self.statusBar().showMessage(msg or (f"Blocked {ip}" if ok else f"Failed to block {ip}"))
+        if not ok:
+            QMessageBox.warning(self, "Block IP Failed", msg or f"Could not block {ip}.")
+        self._last_conns_sig = None
+        self._on_poll_tick()
+
+    def _on_unblock_selected_ip(self) -> None:
+        ip, _ = self._selected_connection_ip()
+        if not ip:
+            self.statusBar().showMessage("Select a connection row to unblock its remote IP.")
+            return
+        try:
+            ok, msg = self.controller.unblock_ip(ip)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Unblock IP error: {exc}")
+            return
+        self.statusBar().showMessage(msg or (f"Unblocked {ip}" if ok else f"Failed to unblock {ip}"))
+        if not ok:
+            QMessageBox.warning(self, "Unblock IP Failed", msg or f"Could not unblock {ip}.")
+        self._last_conns_sig = None
+        self._on_poll_tick()
+
+    def _on_conn_context_menu(self, pos: Any) -> None:
+        item = self.connections_table.itemAt(pos)
+        if item is not None:
+            self.connections_table.selectRow(item.row())
+        ip, _ = self._selected_connection_ip()
+        if not ip:
+            return
+        menu = QMenu(self)
+        act_block = menu.addAction(f"Block Selected IP ({ip})")
+        act_unblock = menu.addAction(f"Unblock IP ({ip})")
+        act_copy = menu.addAction(f"Copy Remote IP ({ip})")
+        chosen = menu.exec_(self.connections_table.viewport().mapToGlobal(pos))
+        if chosen == act_block:
+            self._on_block_selected_ip()
+        elif chosen == act_unblock:
+            self._on_unblock_selected_ip()
+        elif chosen == act_copy:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(ip)
+            self.statusBar().showMessage(f"Copied remote IP to clipboard: {ip}")
+
+    def _on_dump_memory_clicked(self) -> None:
+        try:
+            results = self.controller.dump_memory_now() or []
+        except Exception as exc:
+            QMessageBox.warning(self, "Memory Dump Error", f"Failed to dump memory:\n{exc}")
+            return
+        self._manual_dumps_cache = list(results)
+        self._last_dumps_sig = None
+        self._render_memory_dumps(self._manual_dumps_cache)
+        self.statusBar().showMessage(f"Completed memory scan across {len(results)} process(es).")
+        self._on_poll_tick()
+
+    def _on_mem_filter_changed(self) -> None:
+        self._last_dumps_sig = None
+        self._on_poll_tick()
+
+    # --- Event Drain & Snapshot Refresh ---
+
+    def _on_poll_tick(self) -> None:
+        new_events: list[TelemetryEvent] = []
+        event_bus = getattr(self.controller, "event_bus", None)
+        if event_bus is not None:
+            try:
+                new_events = event_bus.drain_gui_queue(200) or []
+            except Exception:
+                new_events = []
+
+        if new_events:
+            self._ingest_events(new_events)
+
+        try:
+            snapshot = self.controller.get_session_snapshot() or {}
+        except Exception:
+            return
+
+        session_id = str(snapshot.get("session_id") or "")
+        if session_id and session_id != self._last_session_id:
+            self._last_session_id = session_id
+            self.session_status_label.setText(f"Session: {session_id}")
+
+        running = bool(snapshot.get("running", False))
+        frozen = bool(snapshot.get("frozen", False))
+        remaining_s = snapshot.get("remaining_s", None)
+        self._update_control_buttons(running=running, frozen=frozen, has_timeout=(remaining_s is not None))
+
+        verdict = _coerce_verdict(snapshot.get("verdict", VerdictStatus.IDLE))
+        score = int(snapshot.get("score", 0) or 0)
+        reason = str(snapshot.get("verdict_reason") or "")
+        elapsed_ms = float(snapshot.get("elapsed_ms", 0.0) or 0.0)
+        is_admin = bool(snapshot.get("is_admin", False))
+        is_sandbox = bool(snapshot.get("is_sandbox", False))
+
+        self.verdict_banner.update_state(
+            verdict=verdict,
+            score=score,
+            reason=reason,
+            elapsed_ms=elapsed_ms,
+            remaining_s=remaining_s,
+            is_admin=is_admin,
+            is_sandbox=is_sandbox,
+            frozen=frozen,
+        )
+
+        ks: Optional[KillSwitchRecord] = snapshot.get("kill_switch")
+        if ks is not None and getattr(ks, "triggered", False):
+            pid_txt = f"PID {ks.offending_pid}" if ks.offending_pid is not None else "unknown PID"
+            self.kill_switch_alert.setText(
+                f"[SELF-PROTECT KILL-SWITCH TRIGGERED] {ks.reason} | Action: {ks.action_taken} | Offending: {pid_txt}"
+            )
+            self.kill_switch_alert.setVisible(True)
+        elif self.kill_switch_alert.isVisible():
+            self.kill_switch_alert.setVisible(False)
+
+        transitions: list[VerdictTransition] = snapshot.get("transitions") or []
+        self._sync_transitions_table(transitions)
+
+        hits: list[HeuristicHit] = snapshot.get("hits") or []
+        self._sync_hits_table(hits)
+
+        processes: list[ProcessInfo] = snapshot.get("processes") or []
+        self._sync_process_tree(processes)
+
+        metadata: Optional[TargetMetadata] = snapshot.get("metadata")
+        self._sync_metadata(metadata)
+
+        connections: list[NetworkConnInfo] = snapshot.get("connections") or []
+        self._sync_connections_table(connections)
+
+        dns_queries: list[DnsQueryInfo] = snapshot.get("dns_queries") or []
+        self._sync_dns_table(dns_queries)
+
+        memory_dumps: list[MemoryDumpResult] = snapshot.get("memory_dumps") or self._manual_dumps_cache
+        self._sync_memory_dumps(memory_dumps)
+
+        system_diff: Optional[SystemDiff] = snapshot.get("system_diff")
+        self._sync_system_diff(system_diff)
+
+    def _ingest_events(self, events: list[TelemetryEvent]) -> None:
+        self._all_events.extend(events)
+        trimmed = False
+        if len(self._all_events) > _MAX_GUI_EVENTS:
+            overflow = len(self._all_events) - _MAX_GUI_EVENTS
+            del self._all_events[:overflow]
+            trimmed = True
+
+        if trimmed:
+            self._rebuild_timeline_table()
+        else:
+            self._append_matching_timeline_rows(events)
+
+        for ev in events:
+            cat = _coerce_category(ev.category)
+            if cat == EventCategory.FILE:
+                self._append_file_event(ev)
+            elif cat == EventCategory.REGISTRY:
+                self._append_registry_event(ev)
+            elif cat in (EventCategory.EVASION, EventCategory.ETW, EventCategory.SELF_PROTECT, EventCategory.MEMORY):
+                self._append_evasion_event(ev)
+
+    def _event_matches_filter(self, ev: TelemetryEvent) -> bool:
+        selected_cat = self.timeline_category_combo.currentData() or "ALL"
+        cat_val = _coerce_category(ev.category).value
+        if selected_cat != "ALL" and cat_val != selected_cat:
+            return False
+
+        needle = self.timeline_search_edit.text().strip().lower()
+        if not needle:
+            return True
+        haystack = " ".join(
+            [
+                str(ev.pid or ""),
+                ev.process_name or "",
+                ev.action or "",
+                ev.target or "",
+                ev.summary or "",
+                cat_val,
+                _coerce_severity(ev.severity).value,
+            ]
+        ).lower()
+        return needle in haystack
+
+    def _append_timeline_row(self, ev: TelemetryEvent) -> None:
+        sev = _coerce_severity(ev.severity)
+        cat = _coerce_category(ev.category)
+        fg_hex, bg_hex = SEVERITY_COLORS.get(sev, ("#e5e7eb", "#0d131f"))
+
+        row = self.timeline_table.rowCount()
+        self.timeline_table.insertRow(row)
+
+        target_summary = ev.summary or ev.target
+        if ev.target and ev.summary and ev.target not in ev.summary:
+            target_summary = f"{ev.target} | {ev.summary}"
+
+        values = [
+            format_elapsed_ms(ev.elapsed_ms),
+            sev.value,
+            cat.value,
+            str(ev.pid) if ev.pid is not None else "-",
+            ev.process_name or "-",
+            ev.action or "-",
+            target_summary,
+        ]
+        fg_color = QColor(fg_hex)
+        bg_color = QColor(bg_hex)
+        for col, text in enumerate(values):
+            item = QTableWidgetItem(text)
+            item.setForeground(fg_color)
+            if sev in (Severity.HIGH, Severity.CRITICAL, Severity.GOOD):
+                item.setBackground(bg_color)
+            if col in (1, 3):
+                item.setTextAlignment(Qt.AlignCenter)
+            self.timeline_table.setItem(row, col, item)
+
+    def _should_autoscroll(self, table: QTableWidget) -> bool:
+        if not self.chk_autoscroll.isChecked():
+            return False
+        sb = table.verticalScrollBar()
+        if sb is None:
+            return False
+        return sb.value() >= max(0, sb.maximum() - 12)
+
+    def _append_matching_timeline_rows(self, events: list[TelemetryEvent]) -> None:
+        do_scroll = self._should_autoscroll(self.timeline_table)
+        added = False
+        self.timeline_table.setUpdatesEnabled(False)
+        try:
+            for ev in events:
+                if self._event_matches_filter(ev):
+                    self._append_timeline_row(ev)
+                    added = True
+            while self.timeline_table.rowCount() > _MAX_GUI_EVENTS:
+                self.timeline_table.removeRow(0)
+        finally:
+            self.timeline_table.setUpdatesEnabled(True)
+        if added and do_scroll:
+            self.timeline_table.scrollToBottom()
+
+    def _rebuild_timeline_table(self) -> None:
+        do_scroll = self.chk_autoscroll.isChecked()
+        self.timeline_table.setUpdatesEnabled(False)
+        try:
+            self.timeline_table.setRowCount(0)
+            for ev in self._all_events:
+                if self._event_matches_filter(ev):
+                    self._append_timeline_row(ev)
+        finally:
+            self.timeline_table.setUpdatesEnabled(True)
+        if do_scroll:
+            self.timeline_table.scrollToBottom()
+
+    def _append_file_event(self, ev: TelemetryEvent) -> None:
+        do_scroll = self._should_autoscroll(self.file_table)
+        sev = _coerce_severity(ev.severity)
+        fg_hex, _ = SEVERITY_COLORS.get(sev, ("#e5e7eb", "#0d131f"))
+        path_text = ev.target or ev.summary
+        if ev.summary and ev.target and ev.summary != ev.target:
+            path_text = f"{ev.target} ({ev.summary})"
+
+        row = self.file_table.rowCount()
+        self.file_table.insertRow(row)
+        vals = [format_elapsed_ms(ev.elapsed_ms), sev.value, ev.action or "-", path_text]
+        for col, text in enumerate(vals):
+            item = QTableWidgetItem(text)
+            item.setForeground(QColor(fg_hex))
+            self.file_table.setItem(row, col, item)
+        while self.file_table.rowCount() > _MAX_GUI_EVENTS:
+            self.file_table.removeRow(0)
+        if do_scroll:
+            self.file_table.scrollToBottom()
+
+    def _append_registry_event(self, ev: TelemetryEvent) -> None:
+        do_scroll = self._should_autoscroll(self.registry_table)
+        sev = _coerce_severity(ev.severity)
+        fg_hex, _ = SEVERITY_COLORS.get(sev, ("#e5e7eb", "#0d131f"))
+        kv_text = ev.target or ev.summary
+        if ev.summary and ev.target and ev.summary not in ev.target:
+            kv_text = f"{ev.target} | {ev.summary}"
+
+        row = self.registry_table.rowCount()
+        self.registry_table.insertRow(row)
+        vals = [format_elapsed_ms(ev.elapsed_ms), sev.value, ev.action or "-", kv_text]
+        for col, text in enumerate(vals):
+            item = QTableWidgetItem(text)
+            item.setForeground(QColor(fg_hex))
+            self.registry_table.setItem(row, col, item)
+        while self.registry_table.rowCount() > _MAX_GUI_EVENTS:
+            self.registry_table.removeRow(0)
+        if do_scroll:
+            self.registry_table.scrollToBottom()
+
+    def _append_evasion_event(self, ev: TelemetryEvent) -> None:
+        do_scroll = self._should_autoscroll(self.evasion_feed_table)
+        sev = _coerce_severity(ev.severity)
+        cat = _coerce_category(ev.category)
+        fg_hex, _ = SEVERITY_COLORS.get(sev, ("#e5e7eb", "#0d131f"))
+        proc_col = f"{ev.pid} ({ev.process_name})" if ev.pid is not None else (ev.process_name or "-")
+        details = ev.summary or ev.target
+        if ev.target and ev.summary and ev.target not in ev.summary:
+            details = f"{ev.target} | {ev.summary}"
+
+        row = self.evasion_feed_table.rowCount()
+        self.evasion_feed_table.insertRow(row)
+        vals = [
+            format_elapsed_ms(ev.elapsed_ms),
+            cat.value,
+            sev.value,
+            proc_col,
+            ev.action or "-",
+            details,
+        ]
+        for col, text in enumerate(vals):
+            item = QTableWidgetItem(text)
+            item.setForeground(QColor(fg_hex))
+            self.evasion_feed_table.setItem(row, col, item)
+        while self.evasion_feed_table.rowCount() > _MAX_GUI_EVENTS:
+            self.evasion_feed_table.removeRow(0)
+        if do_scroll:
+            self.evasion_feed_table.scrollToBottom()
+
+    def _sync_transitions_table(self, transitions: list[VerdictTransition]) -> None:
+        if len(transitions) == self._last_transitions_count:
+            return
+        if len(transitions) < self._last_transitions_count or self._last_transitions_count < 0:
+            self.transitions_table.setRowCount(0)
+            start_idx = 0
+        else:
+            start_idx = self._last_transitions_count
+
+        for tr in transitions[start_idx:]:
+            row = self.transitions_table.rowCount()
+            self.transitions_table.insertRow(row)
+            to_v = _coerce_verdict(tr.to_status)
+            _, _, text_hex = VERDICT_COLORS.get(to_v, VERDICT_COLORS[VerdictStatus.IDLE])
+            vals = [
+                format_elapsed_ms(tr.elapsed_ms),
+                _coerce_verdict(tr.from_status).value,
+                to_v.value,
+                str(tr.score),
+                tr.rule_id or "-",
+                tr.reason,
+            ]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col == 2:
+                    item.setForeground(QColor(text_hex))
+                self.transitions_table.setItem(row, col, item)
+        self._last_transitions_count = len(transitions)
+
+    def _sync_hits_table(self, hits: list[HeuristicHit]) -> None:
+        sig = tuple((h.rule_id, h.occurrences, h.score_delta, h.evidence) for h in hits)
+        if sig == self._last_hits_sig:
+            return
+        self._last_hits_sig = sig
+
+        self.hits_table.setRowCount(0)
+        for hit in hits:
+            row = self.hits_table.rowCount()
+            self.hits_table.insertRow(row)
+            tier = _coerce_verdict(hit.verdict_tier)
+            _, _, text_hex = VERDICT_COLORS.get(tier, VERDICT_COLORS[VerdictStatus.IDLE])
+            delta_str = f"+{hit.score_delta}" if hit.score_delta > 0 else str(hit.score_delta)
+            title_ev = f"{hit.title} | {hit.evidence}" if hit.evidence else hit.title
+            vals = [hit.rule_id, tier.value, delta_str, str(hit.occurrences), title_ev]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col in (1, 2):
+                    item.setForeground(QColor(text_hex))
+                self.hits_table.setItem(row, col, item)
+
+    def _sync_process_tree(self, processes: list[ProcessInfo]) -> None:
+        sig = tuple((p.pid, p.ppid, p.name, p.status, p.exe_path, p.cmdline, p.exit_code) for p in processes)
+        if sig == self._last_procs_sig:
+            return
+        self._last_procs_sig = sig
+        self._latest_processes = list(processes)
+
+        selected_pid = None
+        curr = self.process_tree.currentItem()
+        if curr is not None:
+            try:
+                selected_pid = int(curr.text(0))
+            except Exception:
+                selected_pid = None
+
+        self.process_tree.setUpdatesEnabled(False)
+        try:
+            self.process_tree.clear()
+            items_by_pid: dict[int, QTreeWidgetItem] = {}
+            for proc in processes:
+                status_text = proc.status
+                if proc.exit_code is not None and "exit" not in status_text.lower() and "kill" not in status_text.lower():
+                    status_text = f"{status_text} (rc={proc.exit_code})"
+                item = QTreeWidgetItem(
+                    [
+                        str(proc.pid),
+                        str(proc.ppid),
+                        proc.name or "(unknown)",
+                        status_text,
+                        proc.exe_path or "-",
+                        proc.cmdline or "-",
+                    ]
+                )
+                status_l = status_text.lower()
+                if "frozen" in status_l:
+                    item.setForeground(3, QColor("#fcd34d"))
+                elif "kill" in status_l or "terminat" in status_l or "exit" in status_l:
+                    item.setForeground(3, QColor("#fca5a5"))
+                else:
+                    item.setForeground(3, QColor("#86efac"))
+                items_by_pid[proc.pid] = item
+
+            for proc in processes:
+                item = items_by_pid[proc.pid]
+                parent_item = items_by_pid.get(proc.ppid)
+                if parent_item is not None and proc.ppid != proc.pid:
+                    parent_item.addChild(item)
+                else:
+                    self.process_tree.addTopLevelItem(item)
+
+            self.process_tree.expandAll()
+            if selected_pid is not None and selected_pid in items_by_pid:
+                self.process_tree.setCurrentItem(items_by_pid[selected_pid])
+        finally:
+            self.process_tree.setUpdatesEnabled(True)
+
+        self._refresh_mem_process_combo(processes)
+
+    def _refresh_mem_process_combo(self, processes: list[ProcessInfo]) -> None:
+        current_pid = self.mem_process_combo.currentData()
+        self.mem_process_combo.blockSignals(True)
+        try:
+            self.mem_process_combo.clear()
+            self.mem_process_combo.addItem("All Target Processes", None)
+            seen: set[int] = set()
+            restore_idx = 0
+            for proc in processes:
+                if proc.pid in seen:
+                    continue
+                seen.add(proc.pid)
+                self.mem_process_combo.addItem(f"PID {proc.pid} - {proc.name or 'unknown'} ({proc.status})", proc.pid)
+                if current_pid == proc.pid:
+                    restore_idx = self.mem_process_combo.count() - 1
+            self.mem_process_combo.setCurrentIndex(restore_idx)
+        finally:
+            self.mem_process_combo.blockSignals(False)
+
+    def _sync_metadata(self, metadata: Optional[TargetMetadata]) -> None:
+        sig = repr(metadata) if metadata is not None else None
+        if sig == self._last_metadata_sig:
+            return
+        self._last_metadata_sig = sig
+        self.metadata_view.setPlainText(_format_metadata_text(metadata))
+
+    def _sync_connections_table(self, connections: list[NetworkConnInfo]) -> None:
+        sig = tuple(
+            (c.key, c.pid, c.process_name, c.protocol, c.local_ip, c.local_port, c.remote_ip, c.remote_port, c.domain, c.state, c.blocked)
+            for c in connections
+        )
+        if sig == self._last_conns_sig:
+            return
+        self._last_conns_sig = sig
+
+        selected_row = self.connections_table.currentRow()
+        sb = self.connections_table.verticalScrollBar()
+        scroll_val = sb.value() if sb else 0
+
+        self.connections_table.setUpdatesEnabled(False)
+        try:
+            self.connections_table.setRowCount(0)
+            for conn in connections:
+                row = self.connections_table.rowCount()
+                self.connections_table.insertRow(row)
+                status_str = "[BLOCKED]" if conn.blocked else "[ACTIVE]"
+                local_str = f"{conn.local_ip}:{conn.local_port}" if conn.local_ip else str(conn.local_port)
+                vals = [
+                    str(conn.pid),
+                    conn.process_name or "-",
+                    conn.protocol or "-",
+                    local_str,
+                    conn.remote_ip or "-",
+                    str(conn.remote_port),
+                    conn.domain or "-",
+                    conn.state or "-",
+                    status_str,
+                ]
+                for col, text in enumerate(vals):
+                    item = QTableWidgetItem(text)
+                    if conn.blocked:
+                        item.setForeground(QColor("#fca5a5"))
+                    elif col == 8:
+                        item.setForeground(QColor("#86efac"))
+                    self.connections_table.setItem(row, col, item)
+            if 0 <= selected_row < self.connections_table.rowCount():
+                self.connections_table.selectRow(selected_row)
+        finally:
+            self.connections_table.setUpdatesEnabled(True)
+
+        if sb is not None:
+            sb.setValue(min(scroll_val, sb.maximum()))
+
+    def _sync_dns_table(self, dns_queries: list[DnsQueryInfo]) -> None:
+        sig = tuple((d.domain, d.record_type, tuple(d.resolved_ips), d.first_seen_ms) for d in dns_queries)
+        if sig == self._last_dns_sig:
+            return
+        self._last_dns_sig = sig
+
+        self.dns_table.setUpdatesEnabled(False)
+        try:
+            self.dns_table.setRowCount(0)
+            for q in dns_queries:
+                row = self.dns_table.rowCount()
+                self.dns_table.insertRow(row)
+                ips_str = ", ".join(q.resolved_ips) if q.resolved_ips else "(unresolved)"
+                vals = [
+                    q.domain or "-",
+                    q.record_type or "-",
+                    ips_str,
+                    format_elapsed_ms(q.first_seen_ms),
+                ]
+                for col, text in enumerate(vals):
+                    item = QTableWidgetItem(text)
+                    if col == 0:
+                        item.setForeground(QColor("#7dd3fc"))
+                    self.dns_table.setItem(row, col, item)
+        finally:
+            self.dns_table.setUpdatesEnabled(True)
+
+    def _sync_memory_dumps(self, dumps: list[MemoryDumpResult]) -> None:
+        selected_pid = self.mem_process_combo.currentData()
+        sig = (
+            selected_pid,
+            tuple(
+                (
+                    d.pid,
+                    d.elapsed_ms,
+                    d.bytes_scanned,
+                    len(d.urls),
+                    len(d.webhooks),
+                    len(d.ips),
+                    len(d.commands),
+                    len(d.registry_paths),
+                    len(d.file_paths),
+                    len(d.suspicious_apis),
+                    len(d.evasion_strings),
+                    d.error,
+                )
+                for d in dumps
+            ),
+        )
+        if sig == self._last_dumps_sig:
+            return
+        self._last_dumps_sig = sig
+        self._render_memory_dumps(dumps)
+
+    def _render_memory_dumps(self, dumps: list[MemoryDumpResult]) -> None:
+        selected_pid = self.mem_process_combo.currentData()
+        filtered = [d for d in dumps if selected_pid is None or d.pid == selected_pid]
+
+        self.memory_ioc_tree.setUpdatesEnabled(False)
+        try:
+            self.memory_ioc_tree.clear()
+            if not filtered:
+                if dumps and selected_pid is not None:
+                    self.mem_status_label.setText(f"No memory dumps captured for PID {selected_pid}.")
+                elif not dumps:
+                    self.mem_status_label.setText("No memory dumps captured yet.")
+                return
+
+            total_bytes = sum(d.bytes_scanned for d in filtered)
+            self.mem_status_label.setText(
+                f"Showing {len(filtered)} dump(s) | Scanned {total_bytes / (1024 * 1024):.2f} MB"
+            )
+
+            categories: list[tuple[str, str, str]] = [
+                ("URLs", "urls", "#7dd3fc"),
+                ("Webhooks", "webhooks", "#fca5a5"),
+                ("IPs", "ips", "#fcd34d"),
+                ("Commands", "commands", "#fca5a5"),
+                ("Registry Paths", "registry_paths", "#fcd34d"),
+                ("File Paths", "file_paths", "#93c5fd"),
+                ("Suspicious APIs", "suspicious_apis", "#fca5a5"),
+                ("Evasion Artifacts", "evasion_strings", "#fecaca"),
+            ]
+
+            for label, attr, color_hex in categories:
+                entries: list[tuple[str, str, str]] = []
+                seen_pair: set[tuple[int, str]] = set()
+                for d in filtered:
+                    proc_tag = f"PID {d.pid} ({d.process_name or 'unknown'})"
+                    for val in getattr(d, attr, []) or []:
+                        pair = (d.pid, str(val))
+                        if pair in seen_pair:
+                            continue
+                        seen_pair.add(pair)
+                        entries.append((str(val), proc_tag, f"@ {format_elapsed_ms(d.elapsed_ms)}"))
+
+                parent = QTreeWidgetItem([f"{label} ({len(entries)})", "", ""])
+                parent.setForeground(0, QColor(color_hex))
+                font = parent.font(0)
+                font.setBold(True)
+                parent.setFont(0, font)
+                for val, proc_tag, note in entries:
+                    child = QTreeWidgetItem([val, proc_tag, note])
+                    parent.addChild(child)
+                self.memory_ioc_tree.addTopLevelItem(parent)
+                if entries:
+                    parent.setExpanded(True)
+
+            error_dumps = [d for d in filtered if d.error]
+            if error_dumps:
+                err_parent = QTreeWidgetItem([f"Scan Errors ({len(error_dumps)})", "", ""])
+                err_parent.setForeground(0, QColor("#fca5a5"))
+                for d in error_dumps:
+                    err_parent.addChild(
+                        QTreeWidgetItem([d.error, f"PID {d.pid} ({d.process_name})", ""])
+                    )
+                self.memory_ioc_tree.addTopLevelItem(err_parent)
+                err_parent.setExpanded(True)
+        finally:
+            self.memory_ioc_tree.setUpdatesEnabled(True)
+
+    def _sync_system_diff(self, diff: Optional[SystemDiff]) -> None:
+        sig = repr(diff) if diff is not None else None
+        if sig == self._last_diff_sig:
+            return
+        self._last_diff_sig = sig
+        self._render_system_diff(diff)
+
+    def _render_system_diff(self, diff: Optional[SystemDiff]) -> None:
+        self.diff_tree.clear()
+        if diff is None:
+            placeholder = QTreeWidgetItem(
+                ["System Diff pending", "Captured automatically when analysis stops (STOP & EXPORT)."]
+            )
+            placeholder.setForeground(0, QColor("#9ca3af"))
+            self.diff_tree.addTopLevelItem(placeholder)
+            return
+
+        sections: list[tuple[str, list[str], str]] = [
+            ("New Processes", diff.new_processes, "#fcd34d"),
+            ("Terminated Processes", diff.terminated_processes, "#9ca3af"),
+            ("New Network Endpoints", diff.new_network_endpoints, "#fca5a5"),
+            ("Created Files", diff.created_files, "#86efac"),
+            ("Modified Files", diff.modified_files, "#fcd34d"),
+            ("Deleted Files", diff.deleted_files, "#fca5a5"),
+            ("Registry Added", diff.registry_added, "#fcd34d"),
+            ("Registry Modified", diff.registry_modified, "#fca5a5"),
+            ("Registry Deleted", diff.registry_deleted, "#fca5a5"),
+        ]
+        for title, items, color_hex in sections:
+            node = QTreeWidgetItem([title, f"{len(items)} item(s)"])
+            node.setForeground(0, QColor(color_hex))
+            font = node.font(0)
+            font.setBold(True)
+            node.setFont(0, font)
+            for val in items:
+                node.addChild(QTreeWidgetItem([str(val), ""]))
+            self.diff_tree.addTopLevelItem(node)
+            if items:
+                node.setExpanded(True)
+
+    # --- Clean Shutdown ---
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        running = False
+        try:
+            snap = self.controller.get_session_snapshot() or {}
+            running = bool(snap.get("running", False))
+        except Exception:
+            running = False
+
+        if running:
+            is_offscreen = os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
+            proceed = True
+            if not is_offscreen:
+                reply = QMessageBox.question(
+                    self,
+                    "Stop Active Analysis Session?",
+                    "An analysis session is still running.\n\n"
+                    "Stop the session, terminate child processes, and clean up VoidBox firewall rules before closing?",
+                    QMessageBox.Yes | QMessageBox.Cancel,
+                    QMessageBox.Yes,
+                )
+                proceed = reply == QMessageBox.Yes
+
+            if not proceed:
+                event.ignore()
+                return
+
+            try:
+                self.controller.stop_session()
+            except Exception:
+                try:
+                    self.controller.clear_all_firewall_rules()
+                except Exception:
+                    pass
+
+        self._poll_timer.stop()
+        event.accept()

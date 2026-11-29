@@ -1,0 +1,32 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build and distribution artifacts
+build/
+dist/
+*.cer
+*.pfx
+
+# Local Windows Sandbox config and runtime logs/reports
+Sandbox_Runner.wsb
+push_to_github.ps1
+VoidBox_Reports/
+crash.log
+blacklist.json
+*.jsonl
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

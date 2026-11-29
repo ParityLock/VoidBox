@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONDONTWRITEBYTECODE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Run test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone VoidBox.exe
+        run: python build_exe.py --no-sign
+
+      - name: Package release archive and SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main" -or $tag -eq "master") {
+            $tag = "v1.0.0-manual"
+          }
+          $stage = "release_stage"
+          $out = "release_out"
+          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
+
+          Copy-Item "dist\VoidBox.exe" "$stage\VoidBox.exe"
+          Copy-Item "run_in_sandbox.bat" "$stage\run_in_sandbox.bat"
+          Copy-Item "setup_and_launch_sandbox.bat" "$stage\setup_and_launch_sandbox.bat"
+          Copy-Item "README.md" "$stage\README.md"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+
+          $zipName = "VoidBox-$tag-windows-x64.zip"
+          $zipPath = Join-Path $out $zipName
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+          $exeHash = (Get-FileHash -Algorithm SHA256 "$stage\VoidBox.exe").Hash.ToLower()
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  VoidBox.exe"
+          ) | Set-Content -Path (Join-Path $out "SHA256SUMS.txt") -Encoding ascii
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release_out/VoidBox-*-windows-x64.zip
+            release_out/SHA256SUMS.txt
