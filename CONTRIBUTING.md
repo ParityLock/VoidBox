@@ -34,10 +34,31 @@ python tests/ui_geometry_check.py --scales 1.0
 
 ## Adding a New Heuristic Rule
 
+### Option A: Community JSON/YAML Rule (No Python Required)
+
+Add a rule entry directly to `rules/community_rules.json` (or drop a new `.json` / `.yaml` file into `rules/`):
+
+```json
+{
+  "rule_id": "COMM_EXAMPLE_RULE",
+  "title": "Descriptive Rule Title",
+  "verdict_tier": "DANGEROUS",
+  "score_delta": 50,
+  "mitre_id": "T1059.001",
+  "mitre_tactic": "Execution",
+  "description": "What malicious behavior this pattern detects.",
+  "example": "Example command or artifact.",
+  "categories": ["PROCESS", "ETW", "MEMORY"],
+  "pattern": "\\bexample_regex\\b"
+}
+```
+
+### Option B: Built-in Stateful Python Rule
+
 1. Open `voidbox/core/heuristics.py`.
 2. Add a `HeuristicRule` entry to `RULES_CATALOG` with:
    - Unique `rule_id` (`GOOD_*`, `SUSP_*`, or `DANG_*`)
-   - Clear `title`, `verdict_tier`, `score_delta`, `description`, and concrete `example`
+   - Clear `title`, `verdict_tier`, `score_delta`, `mitre_id`, `mitre_tactic`, `description`, and concrete `example`
 3. Wire detection logic into the appropriate `_eval_*_locked` method or `evaluate_metadata`.
 4. Add a unit test in `tests/test_voidbox.py` covering both a positive trigger and a benign non-trigger case.
 

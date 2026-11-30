@@ -632,8 +632,10 @@ class RulesReferenceDialog(QDialog):
         layout.addLayout(btn_row)
 
     def _build_rules_table(self, rules: list[HeuristicRule], accent_hex: str) -> QTableWidget:
-        table = QTableWidget(len(rules), 5)
-        table.setHorizontalHeaderLabels(["Rule ID", "Title", "Score Delta", "Description", "Example Behavior"])
+        table = QTableWidget(len(rules), 6)
+        table.setHorizontalHeaderLabels(
+            ["Rule ID", "MITRE ATT&CK", "Title", "Score Delta", "Description", "Example Behavior"]
+        )
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -644,13 +646,18 @@ class RulesReferenceDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.Stretch)
+        header.setSectionResizeMode(5, QHeaderView.Stretch)
 
         for row, rule in enumerate(rules):
             delta_text = f"+{rule.score_delta}" if rule.score_delta > 0 else str(rule.score_delta)
+            mitre_text = f"{rule.mitre_id} ({rule.mitre_tactic})" if rule.mitre_id and rule.mitre_tactic else (rule.mitre_id or "-")
             id_item = QTableWidgetItem(rule.rule_id)
             id_item.setForeground(QColor("#38bdf8"))
+            mitre_item = QTableWidgetItem(mitre_text)
+            if rule.mitre_id:
+                mitre_item.setForeground(QColor("#7dd3fc"))
             title_item = QTableWidgetItem(rule.title)
             delta_item = QTableWidgetItem(delta_text)
             delta_item.setForeground(QColor(accent_hex))
@@ -659,10 +666,11 @@ class RulesReferenceDialog(QDialog):
             ex_item = QTableWidgetItem(rule.example)
 
             table.setItem(row, 0, id_item)
-            table.setItem(row, 1, title_item)
-            table.setItem(row, 2, delta_item)
-            table.setItem(row, 3, desc_item)
-            table.setItem(row, 4, ex_item)
+            table.setItem(row, 1, mitre_item)
+            table.setItem(row, 2, title_item)
+            table.setItem(row, 3, delta_item)
+            table.setItem(row, 4, desc_item)
+            table.setItem(row, 5, ex_item)
 
         table.resizeRowsToContents()
         self._tables.append(table)

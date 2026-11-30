@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "description": "Community-contributed behavioral detection rules for VoidBox. Add new rules via PR without editing Python code.",
+  "rules": [
+    {
+      "rule_id": "COMM_CERTUTIL_DECODE",
+      "title": "Certutil Payload Decoding Abuse",
+      "verdict_tier": "DANGEROUS",
+      "score_delta": 55,
+      "mitre_id": "T1140",
+      "mitre_tactic": "Defense Evasion",
+      "description": "Detects certutil.exe invoked to decode Base64 or hex-encoded payloads onto disk.",
+      "example": "certutil.exe -decode C:\\Users\\Public\\payload.txt C:\\Users\\Public\\stage2.exe",
+      "categories": ["PROCESS", "ETW", "MEMORY"],
+      "pattern": "\\bcertutil(?:\\.exe)?\\b[^\\r\\n]*-(?:decode|decodehex)\\b"
+    },
+    {
+      "rule_id": "COMM_MSHTA_INLINE_SCRIPT",
+      "title": "MSHTA Inline VBScript or JavaScript Execution",
+      "verdict_tier": "DANGEROUS",
+      "score_delta": 60,
+      "mitre_id": "T1218.005",
+      "mitre_tactic": "Defense Evasion",
+      "description": "Detects mshta.exe executing inline vbscript: or javascript: protocol handlers commonly used by ClickFix droppers.",
+      "example": "mshta.exe vbscript:Execute(\"CreateObject(\\\"Wscript.Shell\\\").Run ...\")",
+      "categories": ["PROCESS", "ETW", "MEMORY"],
+      "pattern": "\\bmshta(?:\\.exe)?\\b[^\\r\\n]*(?:vbscript:|javascript:|about:)"
+    },
+    {
+      "rule_id": "COMM_CRYPTO_WALLET_TARGET",
+      "title": "Cryptocurrency Wallet Data Targeting",
+      "verdict_tier": "DANGEROUS",
+      "score_delta": 55,
+      "mitre_id": "T1005",
+      "mitre_tactic": "Collection",
+      "description": "Detects access or references to desktop cryptocurrency wallet storage files (Exodus, Electrum, Atomic, MetaMask, wallet.dat).",
+      "example": "Reading %APPDATA%\\Exodus\\exodus.wallet or Electrum\\wallets\\default_wallet",
+      "categories": ["FILE", "PROCESS", "MEMORY"],
+      "pattern": "(?:\\\\exodus\\\\exodus\\.wallet|\\\\electrum\\\\wallets|\\\\atomic\\\\local storage|\\\\wallet\\.dat\\b|nkbihfbeogaeaoehlefnkodbefgpgknn)"
+    },
+    {
+      "rule_id": "COMM_CLIPBOARD_HIJACK",
+      "title": "Scripted Clipboard Collection or Replacement",
+      "verdict_tier": "SUSPICIOUS",
+      "score_delta": 25,
+      "mitre_id": "T1115",
+      "mitre_tactic": "Collection",
+      "description": "Detects PowerShell or script commands reading or overwriting the Windows clipboard (common in crypto clippers).",
+      "example": "powershell Get-Clipboard / Set-Clipboard loop monitoring wallet addresses",
+      "categories": ["PROCESS", "ETW", "MEMORY"],
+      "pattern": "\\b(?:get-clipboard|set-clipboard|windows\\.forms\\.clipboard)\\b"
+    },
+    {
+      "rule_id": "COMM_BITSADMIN_PERSIST",
+      "title": "BITS Jobs Persistence or Stealth Download",
+      "verdict_tier": "DANGEROUS",
+      "score_delta": 50,
+      "mitre_id": "T1197",
+      "mitre_tactic": "Persistence",
+      "description": "Detects bitsadmin or Start-BitsTransfer creating background transfer jobs or setting notify commands.",
+      "example": "bitsadmin /create update && bitsadmin /setnotifycmdline update C:\\Temp\\drop.exe NULL",
+      "categories": ["PROCESS", "ETW"],
+      "pattern": "(?:\\bbitsadmin(?:\\.exe)?\\b[^\\r\\n]*/(?:create|addfile|setnotifycmdline)|\\bstart-bitstransfer\\b)"
+    }
+  ]
+}

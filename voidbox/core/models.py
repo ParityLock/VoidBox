@@ -166,6 +166,8 @@ class HeuristicRule(_SerializableMixin):
     score_delta: int
     description: str
     example: str
+    mitre_id: str = ""
+    mitre_tactic: str = ""
 
 
 @dataclass
@@ -178,6 +180,8 @@ class HeuristicHit(_SerializableMixin):
     occurrences: int = 1
     evidence: str = ""
     pid: Optional[int] = None
+    mitre_id: str = ""
+    mitre_tactic: str = ""
 
 
 @dataclass

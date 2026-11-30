@@ -21,7 +21,7 @@
 **VoidBox** is an open-source dynamic behavioral analyzer inspired by Any.Run and built natively for **Windows Sandbox**. It arms all Win32 monitors and firewall rules *before* the target executes its first instruction (`CREATE_SUSPENDED` + Win32 Job Object IOCP), scores behavior live (`GOOD` -> `SUSPICIOUS` -> `DANGEROUS` -> `KILLED`), protects itself and Task Manager against tampering, and streams tamper-resistant logs plus token-efficient **AI-ready Markdown/JSON reports** directly back to your host machine in real time.
 
 <p align="center">
-  <img src="assets/screenshots/main_window.png" alt="VoidBox Dark GUI Screenshot" width="100%" />
+  <img src="assets/demo.gif" alt="VoidBox Live Detonation Demo (GOOD -> SUSPICIOUS -> DANGEROUS -> KILLED)" width="100%" />
 </p>
 
 ## Key Capabilities
@@ -34,8 +34,9 @@
 | **File & Registry Watchdogs** | Native overlapped `ReadDirectoryChangesW` (`%TEMP%`, `%APPDATA%`, Startup, Desktop, target folder) with dropped-executable and ransomware burst alerts, plus async `RegNotifyChangeKeyValue` on `Run`, `RunOnce`, `Winlogon`, `IFEO`, and System Policies. |
 | **Memory Strings Dumper & Anti-VM/ETW** | Pure-ctypes `VirtualQueryEx` / `ReadProcessMemory` scanner extracting URLs, IPs, Discord/Telegram webhooks, commands, registry/file paths, injection APIs, and anti-VM strings. Includes sleep-stalling detection and `wevtutil` tailing for PowerShell 4104, Sysmon, Defender, and DNS logs. |
 | **Win+R (ClickFix) Deobfuscator** | Dedicated mode for analyzing raw `Win+R` social-engineering commands. Statically strips `^` carets and PowerShell backticks, decodes `-enc` / `FromBase64String` (UTF-16LE & UTF-8), extracts URLs/LOLBins before detonation, and runs them inside the Job Object. |
+| **MITRE ATT&CK & Community Rules** | Maps ATT&CK technique IDs (`T1059.001`, `T1547.001`, `T1562.001`, `T1055`, `T1486`, etc.) across all detections and loads external JSON/YAML rules from [`rules/community_rules.json`](rules/community_rules.json) and `%LOCALAPPDATA%\VoidBox\rules\`. |
 | **Self-Protect Kill-Switch** | Watches for `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD`, killer commands (`taskkill` against TaskMgr or VoidBox), and protected file tampering. On trigger: freezes via `NtSuspendProcess`, dumps memory, kills the Job Object tree, remediates HKCU policies, and logs the exact stop cause. |
-| **Tamper-Resistant AI Reports** | Streams `events.jsonl` live using Win32 `CreateFileW(FILE_SHARE_READ)` locking (`flush` + `os.fsync`) and exports token-efficient `AI_Analysis_Report.md` (with pre-written LLM analyst brief, no bloated hash walls) + `report.json` to both `SandboxShare\Reports` and `Downloads`. |
+| **Defanged IOCs & AI Triage Reports** | Streams `events.jsonl` live using Win32 `CreateFileW(FILE_SHARE_READ)` locking, exports `AI_Analysis_Report.md` (with safe defanged IOCs `hxxps://`, `1[.]2[.]3[.]4`) + `report.json`, and offers a bounded **Copy AI Prompt** button for instant LLM paste. |
 
 ## Architecture
 
@@ -112,11 +113,13 @@ python -m unittest discover -s tests -v
 
 VoidBox is designed strictly for **defensive security research, blue-team malware triage, and educational use**. Never detonate untrusted binaries directly on a production host OS. Read [SECURITY.md](SECURITY.md) before analyzing live samples.
 
-## Roadmap (v1.1)
+## Roadmap
 
-- [ ] **MITRE ATT&CK Technique Mapping** (`T1059.001`, `T1547.001`, `T1055`, etc.) attached to every rule in `RULES_CATALOG`, displayed in GUI tables and exported reports.
-- [ ] **External JSON/YAML Heuristic Rules** so the community can contribute new behavioral detections without editing Python code.
-- [ ] **Defanged IOC Export** (`hxxps://`, `1[.]2[.]3[.]4`) plus a bounded **Copy AI Prompt Summary** button for instant triage paste into LLMs.
+- [x] **MITRE ATT&CK Technique Mapping** (`T1059.001`, `T1547.001`, `T1055`, etc.) attached to every rule in `RULES_CATALOG`, displayed in GUI tables and exported reports *(v1.1.0)*.
+- [x] **External JSON/YAML Heuristic Rules** (`rules/community_rules.json`) so the community can contribute new behavioral detections without editing Python code *(v1.1.0)*.
+- [x] **Defanged IOC Export** (`hxxps://`, `1[.]2[.]3[.]4`) plus a bounded **Copy AI Prompt** button for instant triage paste into LLMs *(v1.1.0)*.
+- [ ] **YARA Rule Scanning** on dropped executables and dumped memory regions *(v1.2)*.
+- [ ] **PCAP-Lite / TLS SNI Capture** for deeper C2 inspection *(v1.2)*.
 
 ## License
 

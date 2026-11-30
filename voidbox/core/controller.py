@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from voidbox.core.event_bus import EventBus, utc_now_iso
-from voidbox.core.exporter import export_session_reports, resolve_export_roots
+from voidbox.core.exporter import build_compact_ai_prompt, export_session_reports, resolve_export_roots
 from voidbox.core.heuristics import HeuristicEngine, is_benign_browser_process
 from voidbox.core.models import (
     EventCategory,
@@ -842,6 +842,14 @@ class AnalysisController:
             if self._last_summary is not None:
                 self._last_summary.export_paths = list(written)
         return written
+
+    def build_ai_prompt_summary(self) -> str:
+        """Build a bounded, clipboard-safe AI triage prompt with defanged IOCs for the current/last session."""
+        with self._lock:
+            if not self._session_id:
+                return ""
+            summary = self._build_summary_locked(running_now=self._running)
+        return build_compact_ai_prompt(summary)
 
     def stop_session(self, terminate_target: bool = True, reason: str = "User stopped session") -> SessionSummary:
         """Finalize active session: optional dump/kill, capture diff, stop monitors, cleanup firewall, export."""

@@ -2,6 +2,14 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.1.0] - 2026-11-30
+
+### Added
+- **MITRE ATT&CK Technique Mapping**: Mapped ATT&CK technique IDs and tactics (e.g., `T1059.001`, `T1547.001`, `T1562.001`, `T1486`, `T1055`, `T1003.001`) across all suspicious and dangerous rules in `RULES_CATALOG`, displayed in the GUI (`Triggered Heuristic Rules` and `Rules` reference dialog) and exported reports.
+- **External JSON/YAML Community Rules**: Added `voidbox/core/custom_rules.py` and `rules/community_rules.json` so analysts can contribute new behavioral detections (Certutil decode, MSHTA inline script, crypto wallet targeting, clipboard hijacking, BITS persistence) without editing Python code.
+- **Defanged IOCs & Copy AI Prompt**: Added `defang_url`, `defang_ip`, `defang_domain`, `extract_defanged_iocs`, a `Defanged IOCs (Safe to Share)` section in `AI_Analysis_Report.md`, and a strictly size-capped **Copy AI Prompt** button in Quick Actions for instant LLM triage.
+- **Animated README Demo**: Added `assets/demo.gif` showing live escalation from `GOOD` to `DANGEROUS` and Self-Protect `KILLED`.
+
 ## [1.0.0] - 2026-11-29
 
 ### Added

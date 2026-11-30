@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import urlsplit
 
 from voidbox.core.models import (
     EventCategory,
@@ -53,6 +55,129 @@ def _one_line(text: object, limit: int = 240) -> str:
     if len(s) > limit:
         return s[: limit - 3] + "..."
     return s
+
+
+_LOOPBACK_IPS = frozenset({"", "0.0.0.0", "127.0.0.1", "::", "::1", "255.255.255.255"})
+
+
+def defang_ip(ip: str) -> str:
+    """Defang an IPv4/IPv6 address so it cannot be accidentally clicked or auto-linked."""
+    cleaned = (ip or "").strip()
+    if not cleaned:
+        return ""
+    if "." in cleaned:
+        return cleaned.replace(".", "[.]")
+    return cleaned.replace(":", "[:]")
+
+
+def defang_domain(domain: str) -> str:
+    """Defang a domain name (example.com -> example[.]com)."""
+    cleaned = (domain or "").strip().rstrip(".")
+    if not cleaned:
+        return ""
+    return cleaned.replace(".", "[.]")
+
+
+def defang_url(url: str) -> str:
+    """Defang an HTTP/HTTPS URL (https://evil.tld/a -> hxxps://evil[.]tld/a)."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parts = urlsplit(cleaned)
+        scheme = re.sub(r"^http", "hxxp", parts.scheme, flags=re.IGNORECASE)
+        if parts.netloc:
+            host_defanged = parts.netloc.replace(".", "[.]")
+            rebuilt = f"{scheme}://{host_defanged}{parts.path}"
+            if parts.query:
+                rebuilt += f"?{parts.query}"
+            if parts.fragment:
+                rebuilt += f"#{parts.fragment}"
+            return rebuilt
+    except Exception:
+        pass
+    out = re.sub(r"^https://", "hxxps://", cleaned, flags=re.IGNORECASE)
+    out = re.sub(r"^http://", "hxxp://", out, flags=re.IGNORECASE)
+    return out.replace(".", "[.]")
+
+
+def extract_defanged_iocs(summary: SessionSummary) -> dict[str, list[str]]:
+    """Collect deduplicated, defanged network and memory IOCs safe for sharing."""
+    urls: list[str] = []
+    webhooks: list[str] = []
+    domains: list[str] = []
+    ips: list[str] = []
+    seen_u: set[str] = set()
+    seen_w: set[str] = set()
+    seen_d: set[str] = set()
+    seen_i: set[str] = set()
+
+    def _add_url(raw: str, bucket: list[str], seen: set[str]) -> None:
+        val = defang_url(raw)
+        if val and val not in seen:
+            seen.add(val)
+            bucket.append(val)
+
+    def _add_domain(raw: str) -> None:
+        val = defang_domain(raw)
+        if val and val not in seen_d:
+            seen_d.add(val)
+            domains.append(val)
+
+    def _add_ip(raw: str) -> None:
+        clean = (raw or "").strip()
+        if not clean or clean in _LOOPBACK_IPS or clean.startswith("127."):
+            return
+        val = defang_ip(clean)
+        if val and val not in seen_i:
+            seen_i.add(val)
+            ips.append(val)
+
+    if summary.metadata and summary.metadata.winr_deobfuscated:
+        deobf = summary.metadata.winr_deobfuscated
+        for u in deobf.get("urls", []):
+            _add_url(str(u), urls, seen_u)
+        for ip in deobf.get("ips", []):
+            _add_ip(str(ip))
+
+    for ip in summary.blocked_ips:
+        _add_ip(ip)
+    for conn in summary.connections:
+        if conn.remote_ip:
+            _add_ip(conn.remote_ip)
+        if conn.domain:
+            _add_domain(conn.domain)
+    for dq in summary.dns_queries:
+        if dq.domain:
+            _add_domain(dq.domain)
+        for ip in dq.resolved_ips:
+            _add_ip(ip)
+    for md in summary.memory_dumps:
+        for wh in md.webhooks:
+            _add_url(wh, webhooks, seen_w)
+        for u in md.urls[:25]:
+            _add_url(u, urls, seen_u)
+        for ip in md.ips[:25]:
+            _add_ip(ip)
+
+    return {
+        "webhooks": webhooks[:20],
+        "urls": urls[:30],
+        "domains": domains[:30],
+        "ips": ips[:30],
+    }
+
+
+def _collect_mitre_ids(summary: SessionSummary) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for hit in summary.heuristic_hits:
+        mid = (hit.mitre_id or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            label = f"{mid} ({hit.mitre_tactic})" if hit.mitre_tactic else mid
+            out.append(label)
+    return out
 
 
 def _append_capped_list(lines: list[str], label: str, items: Iterable[str], limit: int = 40) -> None:
@@ -118,6 +243,9 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
     lines.append("## 1. Verdict & Session Summary")
     lines.append(f"- **Final Verdict:** `{verdict_tag}` (Score: `{summary.final_score}`)")
     lines.append(f"- **Verdict Reason:** {_one_line(summary.verdict_reason, 300)}")
+    mitre_list = _collect_mitre_ids(summary)
+    if mitre_list:
+        lines.append(f"- **MITRE ATT&CK Techniques:** {', '.join(f'`{m}`' for m in mitre_list)}")
     lines.append(f"- **Started (UTC):** `{summary.started_iso}`")
     if summary.ended_iso:
         lines.append(f"- **Ended (UTC):** `{summary.ended_iso}`")
@@ -221,8 +349,9 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
         for hit in summary.heuristic_hits:
             tier_tag = _verdict_tag(hit.verdict_tier)
             pid_part = f" pid=`{hit.pid}`" if hit.pid is not None else ""
+            mitre_part = f" | MITRE=`{hit.mitre_id}`" if hit.mitre_id else ""
             lines.append(
-                f"- `{tier_tag}` **{hit.rule_id}** ({hit.title}) | `+{hit.score_delta}` pts | "
+                f"- `{tier_tag}` **{hit.rule_id}** ({hit.title}){mitre_part} | `+{hit.score_delta}` pts | "
                 f"hits=`{hit.occurrences}` | `+{hit.first_seen_ms:.1f} ms`{pid_part} | "
                 f"evidence: `{_one_line(hit.evidence, 220)}`"
             )
@@ -350,7 +479,78 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
         lines.append("- No memory dumps recorded.")
     lines.append("")
 
+    # 12. Defanged IOCs (Safe to Share)
+    lines.append("## 12. Defanged IOCs (Safe to Share)")
+    defanged = extract_defanged_iocs(summary)
+    if any(defanged.values()):
+        _append_capped_list(lines, "Webhooks (Defanged)", defanged["webhooks"], limit=20)
+        _append_capped_list(lines, "URLs (Defanged)", defanged["urls"], limit=30)
+        _append_capped_list(lines, "Domains (Defanged)", defanged["domains"], limit=30)
+        _append_capped_list(lines, "IPs (Defanged)", defanged["ips"], limit=30)
+    else:
+        lines.append("- No external network or memory IOCs extracted.")
+    lines.append("")
+
     return "\n".join(lines)
+
+
+def build_compact_ai_prompt(summary: SessionSummary, max_chars: int = 6000) -> str:
+    """Build a strictly size-capped, clipboard-safe AI triage prompt with defanged IOCs."""
+    lines: list[str] = [
+        "[VOIDBOX AI TRIAGE PROMPT]",
+        "You are a malware analyst. Review this VoidBox Windows Sandbox telemetry summary and explain:",
+        "1. Whether the sample is benign, suspicious, or malicious and why.",
+        "2. Its execution chain, persistence, and MITRE ATT&CK techniques.",
+        "3. Key network/memory IOCs and recommended containment steps.",
+        "",
+        f"Session: {summary.session_id or 'active'} | Verdict: [{summary.final_verdict.value}] (Score: {summary.final_score})",
+        f"Reason: {_one_line(summary.verdict_reason, 220)}",
+    ]
+
+    mitre_list = _collect_mitre_ids(summary)
+    if mitre_list:
+        lines.append("MITRE ATT&CK: " + ", ".join(mitre_list))
+
+    if summary.kill_switch.triggered:
+        lines.append(
+            f"KILL-SWITCH: Triggered at +{summary.kill_switch.elapsed_ms:.1f} ms "
+            f"({summary.kill_switch.action_taken}): {_one_line(summary.kill_switch.reason, 200)}"
+        )
+
+    meta = summary.metadata
+    if meta is not None:
+        lines.append(f"Target: {meta.display_name} ({meta.mode.value}) | Cmd: {_one_line(meta.command_line, 200)}")
+        if meta.winr_deobfuscated and meta.winr_deobfuscated.get("decoded_b64"):
+            lines.append(f"Win+R Decoded: {_one_line(meta.winr_deobfuscated['decoded_b64'][0], 240)}")
+
+    if summary.heuristic_hits:
+        lines.append("\nTriggered Rules:")
+        for hit in summary.heuristic_hits[:12]:
+            mid = f" [{hit.mitre_id}]" if hit.mitre_id else ""
+            lines.append(
+                f"- [{hit.verdict_tier.value}]{mid} {hit.rule_id} (+{hit.score_delta}): {_one_line(hit.evidence, 140)}"
+            )
+
+    if summary.processes:
+        lines.append("\nProcess Tree:")
+        for proc in summary.processes[:12]:
+            lines.append(
+                f"- PID {proc.pid} (PPID {proc.ppid}) {proc.name or 'unknown'} [{proc.status}]: "
+                f"{_one_line(proc.cmdline or proc.exe_path, 140)}"
+            )
+
+    defanged = extract_defanged_iocs(summary)
+    if any(defanged.values()):
+        lines.append("\nDefanged IOCs:")
+        for label, key in (("Webhooks", "webhooks"), ("URLs", "urls"), ("Domains", "domains"), ("IPs", "ips")):
+            items = defanged[key]
+            if items:
+                lines.append(f"- {label}: {', '.join(items[:10])}")
+
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[: max_chars - 64].rstrip() + "\n... [truncated to stay clipboard-safe; see AI_Analysis_Report.md]"
+    return text
 
 
 def export_session_reports(summary: SessionSummary, roots: list[Path]) -> list[str]:

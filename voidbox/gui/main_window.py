@@ -478,13 +478,20 @@ class VoidBoxMainWindow(QMainWindow):
             "IP Blacklist", "View and edit the firewall IP blacklist"
         )
         self.btn_rules = self._make_button(
-            "Rules", "Browse heuristic detection rules with examples"
+            "Rules", "Browse heuristic detection rules with examples and MITRE ATT&CK IDs"
+        )
+        self.btn_copy_ai_prompt = self._make_button(
+            "Copy AI Prompt",
+            "Copy a compact, clipboard-safe AI triage summary with MITRE ATT&CK IDs and defanged IOCs",
         )
         for i, btn in enumerate((self.btn_save_report, self.btn_open_logs, self.btn_blacklist, self.btn_rules)):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
             grid.addWidget(btn, i // 2, i % 2)
+        self.btn_copy_ai_prompt.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        grid.addWidget(self.btn_copy_ai_prompt, 2, 0, 1, 2)
         grid.setRowMinimumHeight(0, 34)
         grid.setRowMinimumHeight(1, 34)
+        grid.setRowMinimumHeight(2, 34)
         return group
 
     def _build_menu_bar(self) -> None:
@@ -642,9 +649,9 @@ class VoidBoxMainWindow(QMainWindow):
 
         hits_group = QGroupBox("Triggered Heuristic Rules")
         hits_layout = self._group_layout(hits_group)
-        self.hits_table = QTableWidget(0, 5)
+        self.hits_table = QTableWidget(0, 6)
         self.hits_table.setHorizontalHeaderLabels(
-            ["Rule ID", "Tier", "Delta", "Hits", "Title / Evidence"]
+            ["Rule ID", "MITRE", "Tier", "Delta", "Hits", "Title / Evidence"]
         )
         self._configure_readonly_table(self.hits_table)
         h_hdr = self.hits_table.horizontalHeader()
@@ -652,7 +659,8 @@ class VoidBoxMainWindow(QMainWindow):
         h_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         h_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         h_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        h_hdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        h_hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        h_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
         hits_layout.addWidget(self.hits_table)
 
         right_splitter.addWidget(trans_group)
@@ -938,6 +946,7 @@ class VoidBoxMainWindow(QMainWindow):
         self.btn_open_logs.clicked.connect(self._on_open_logs_clicked)
         self.btn_rules.clicked.connect(self._on_rules_clicked)
         self.btn_blacklist.clicked.connect(self._on_blacklist_clicked)
+        self.btn_copy_ai_prompt.clicked.connect(self._on_copy_ai_prompt_clicked)
 
         self.timeline_category_combo.currentIndexChanged.connect(self._rebuild_timeline_table)
         self.timeline_search_edit.textChanged.connect(self._rebuild_timeline_table)
@@ -1590,8 +1599,28 @@ class VoidBoxMainWindow(QMainWindow):
                 self.transitions_table.setItem(row, col, item)
         self._last_transitions_count = len(transitions)
 
+    def _on_copy_ai_prompt_clicked(self) -> None:
+        builder = getattr(self.controller, "build_ai_prompt_summary", None)
+        if not callable(builder):
+            self.statusBar().showMessage("AI prompt builder is not available on this controller.")
+            return
+        try:
+            prompt_text = str(builder() or "").strip()
+        except Exception as exc:
+            self.statusBar().showMessage(f"Failed to build AI prompt: {exc}")
+            return
+        if not prompt_text:
+            self.statusBar().showMessage("No active or completed session data available to copy yet.")
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(prompt_text)
+        self.statusBar().showMessage(
+            f"Copied compact AI triage prompt ({len(prompt_text)} chars, IOCs defanged) to clipboard."
+        )
+
     def _sync_hits_table(self, hits: list[HeuristicHit]) -> None:
-        sig = tuple((h.rule_id, h.occurrences, h.score_delta, h.evidence) for h in hits)
+        sig = tuple((h.rule_id, h.mitre_id, h.occurrences, h.score_delta, h.evidence) for h in hits)
         if sig == self._last_hits_sig:
             return
         self._last_hits_sig = sig
@@ -1603,11 +1632,14 @@ class VoidBoxMainWindow(QMainWindow):
             tier = _coerce_verdict(hit.verdict_tier)
             _, _, text_hex = VERDICT_COLORS.get(tier, VERDICT_COLORS[VerdictStatus.IDLE])
             delta_str = f"+{hit.score_delta}" if hit.score_delta > 0 else str(hit.score_delta)
+            mitre_str = hit.mitre_id or "-"
             title_ev = f"{hit.title} | {hit.evidence}" if hit.evidence else hit.title
-            vals = [hit.rule_id, tier.value, delta_str, str(hit.occurrences), title_ev]
+            vals = [hit.rule_id, mitre_str, tier.value, delta_str, str(hit.occurrences), title_ev]
             for col, text in enumerate(vals):
                 item = QTableWidgetItem(text)
-                if col in (1, 2):
+                if col == 1 and hit.mitre_id:
+                    item.setForeground(QColor("#38bdf8"))
+                elif col in (2, 3):
                     item.setForeground(QColor(text_hex))
                 self.hits_table.setItem(row, col, item)
 

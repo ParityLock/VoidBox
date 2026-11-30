@@ -93,7 +93,7 @@ a = Analysis(
     ["main.py"],
     pathex=["."],
     binaries=[],
-    datas=[("assets/voidbox.ico", "assets")],
+    datas=[("assets/voidbox.ico", "assets"), ("rules", "rules")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
