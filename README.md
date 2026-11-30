@@ -21,7 +21,7 @@
 **VoidBox** is an open-source dynamic behavioral analyzer inspired by Any.Run and built natively for **Windows Sandbox**. It arms all Win32 monitors and firewall rules *before* the target executes its first instruction (`CREATE_SUSPENDED` + Win32 Job Object IOCP), scores behavior live (`GOOD` -> `SUSPICIOUS` -> `DANGEROUS` -> `KILLED`), protects itself and Task Manager against tampering, and streams tamper-resistant logs plus token-efficient **AI-ready Markdown/JSON reports** directly back to your host machine in real time.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="VoidBox Live Detonation Demo (GOOD -> SUSPICIOUS -> DANGEROUS -> KILLED)" width="100%" />
+  <img src="assets/screenshots/main_window.png" alt="VoidBox Dark GUI Screenshot" width="100%" />
 </p>
 
 ## Key Capabilities
