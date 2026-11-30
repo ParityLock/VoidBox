@@ -59,13 +59,38 @@ Zero fragile third-party drivers or heavy runtimes: all low-level Windows APIs l
 
 ### Option 1: 1-Click Release Bundle (Recommended, Zero Python Required)
 
-1. Enable **Windows Sandbox** on Windows 10/11 Pro, Enterprise, or Education (elevated PowerShell):
+1. Enable **Windows Sandbox** on Windows 10/11 Pro, Enterprise, or Education (elevated PowerShell, then reboot if prompted):
    ```powershell
    Enable-WindowsOptionalFeature -FeatureName "Containers-DisposableClientVM" -All -Online
    ```
 2. Download `VoidBox-<version>-windows-x64.zip` from [Releases](https://github.com/ParityLock/VoidBox/releases) and extract it anywhere on your host.
-3. Drop suspect samples into `C:\SandboxShare\Samples` (created automatically on first launch).
-4. Run **`setup_and_launch_sandbox.bat`**. Windows Sandbox will boot, mount VoidBox read-only, launch `VoidBox.exe` elevated automatically, and mirror all live reports straight to `C:\SandboxShare\Reports`.
+3. Double-click **`setup_and_launch_sandbox.bat`** on your host PC.
+   - On first run, it automatically creates `C:\SandboxShare\Samples` and `C:\SandboxShare\Reports`, generates `Sandbox_Runner.wsb`, and boots Windows Sandbox with `VoidBox.exe` mounted read-only.
+4. Drop any suspicious file (`.exe`, `.ps1`, `.bat`, `.vbs`, `.js`, `.py`, etc.) into **`C:\SandboxShare\Samples`** on your host -- it appears immediately inside the Sandbox at `Desktop\SandboxShare\Samples`.
+5. Pick the sample inside VoidBox (or switch to the **Win+R Command** tab to test ClickFix commands), click **Start Analysis**, and grab your live **`AI_Analysis_Report.md`** / **`report.json`** straight from **`C:\SandboxShare\Reports`** on your host.
+
+#### What's Inside the Release ZIP & Shared Folders
+
+| File / Folder | Where It Runs | Purpose |
+| :--- | :--- | :--- |
+| **`setup_and_launch_sandbox.bat`** | **Host PC (click this)** | Checks Windows Sandbox, creates `C:\SandboxShare\Samples` & `Reports`, generates `Sandbox_Runner.wsb`, and launches the VM. |
+| **`run_in_sandbox.bat`** | **Inside Sandbox (auto)** | Internal helper started automatically by `.wsb` inside the VM to unblock and launch `VoidBox.exe`. Do not run manually on your host. |
+| **`VoidBox.exe`** | **Inside Sandbox** | Standalone elevated GUI & behavioral engine (no Python required). |
+| **`C:\SandboxShare\Samples\`** | **Host <-> Sandbox** | Drop zone for files you want to detonate and inspect. |
+| **`C:\SandboxShare\Reports\`** | **Host <-> Sandbox** | Real-time output folder (`events.jsonl`, `AI_Analysis_Report.md`, `report.json`, memory dumps) that persists after Sandbox closes. |
+
+> [!NOTE]
+> **Always analyze untrusted samples inside Windows Sandbox** (look for the `[SANDBOX]` badge in the top-right corner of the GUI). Running VoidBox directly on a busy `[HOST]` OS will pick up background `%TEMP%` / browser / DNS noise from your everyday apps and can trigger false-positive file burst alerts.
+
+### SmartScreen, VirusTotal & Verifying Releases
+
+- **Windows SmartScreen warning:** `VoidBox.exe` is an unsigned open-source PyInstaller binary (it does not carry a paid commercial EV Code Signing certificate), so Windows SmartScreen will show *"Windows protected your PC"* on first launch. Click **More info -> Run anyway** only if you verified the release, or better yet, let `setup_and_launch_sandbox.bat` launch it strictly inside Windows Sandbox.
+- **Occasional 1-2/68 VirusTotal false positives:** PyInstaller `--onefile` binaries combined with low-level Win32 analysis APIs (`CreateProcessW(CREATE_SUSPENDED)`, `ReadProcessMemory`, `NtSuspendProcess`) commonly trigger generic heuristic flags from minor AV engines.
+- **Reproducible CI builds & SHA-256 verification:** Every official release archive is compiled transparently on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) directly from the public source tree, along with a matching `SHA256SUMS.txt`. You can verify the downloaded archive in PowerShell:
+  ```powershell
+  Get-FileHash .\VoidBox-v1.1.0-windows-x64.zip -Algorithm SHA256
+  ```
+- **Prefer zero binaries?** Run directly from readable source code using Option 2 below.
 
 ### Option 2: Run from Source (Python 3.10+)
 
