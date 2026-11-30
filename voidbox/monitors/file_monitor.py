@@ -11,7 +11,7 @@ import time
 from collections import deque
 from ctypes import wintypes
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from voidbox.core.event_bus import EventBus
 from voidbox.core.models import EventCategory, Severity
@@ -186,8 +186,10 @@ class FileMonitor(BaseMonitor):
         extra_dirs: Optional[list[str]] = None,
         exclude_prefixes: Optional[list[str]] = None,
         protect_dirs: Optional[list[str]] = None,
+        on_dropped_file: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__("FileMonitor", event_bus)
+        self._on_dropped_file = on_dropped_file
 
         raw_hotspots = _discover_default_hotspots()
         self._hotspot_dirs: list[str] = _dedupe_norm_list(raw_hotspots)
@@ -478,7 +480,7 @@ class FileMonitor(BaseMonitor):
                 )
                 return
 
-            if fname == "events.jsonl" and action_name in ("CREATED", "MODIFIED", "RENAMED_NEW"):
+            if fname in ("events.jsonl", "capture_lite.pcap") and action_name in ("CREATED", "MODIFIED", "RENAMED_NEW"):
                 return
 
             if fname in _KNOWN_REPORT_FILENAMES:
@@ -500,6 +502,11 @@ class FileMonitor(BaseMonitor):
                 return
 
         if _is_under_any(full_path, self._exclude_prefixes):
+            return
+
+        # Ignore Python bytecode cache noise (especially during [HOST] tests)
+        full_lower = full_path.lower()
+        if ext in (".pyc", ".pyo") or "\\__pycache__\\" in full_lower or fname == "capture_lite.pcap":
             return
 
         is_write_or_rename = action_name in ("CREATED", "MODIFIED", "RENAMED_NEW")
@@ -527,6 +534,12 @@ class FileMonitor(BaseMonitor):
             target=full_path,
             details=details,
         )
+
+        if dropped_exec and self._on_dropped_file is not None:
+            try:
+                self._on_dropped_file(full_path)
+            except Exception:
+                pass
 
         if is_write_or_rename:
             self._check_write_burst(full_path)

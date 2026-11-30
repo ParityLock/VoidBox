@@ -152,6 +152,13 @@ def extract_defanged_iocs(summary: SessionSummary) -> dict[str, list[str]]:
             _add_domain(dq.domain)
         for ip in dq.resolved_ips:
             _add_ip(ip)
+    for rec in summary.tls_sni_records:
+        sni_val = str(rec.get("sni") or rec.get("host") or "").strip()
+        if sni_val:
+            _add_domain(sni_val)
+        rip = str(rec.get("remote_ip") or "").strip()
+        if rip:
+            _add_ip(rip)
     for md in summary.memory_dumps:
         for wh in md.webhooks:
             _add_url(wh, webhooks, seen_w)
@@ -176,6 +183,13 @@ def _collect_mitre_ids(summary: SessionSummary) -> list[str]:
         if mid and mid not in seen:
             seen.add(mid)
             label = f"{mid} ({hit.mitre_tactic})" if hit.mitre_tactic else mid
+            out.append(label)
+    for ym in summary.yara_matches:
+        mid = str(ym.get("mitre_id") or "").strip()
+        tactic = str(ym.get("mitre_tactic") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            label = f"{mid} ({tactic})" if tactic else mid
             out.append(label)
     return out
 
@@ -393,8 +407,8 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
         lines.append("- No network connections or blocked IPs recorded.")
     lines.append("")
 
-    # 8. DNS Queries
-    lines.append("## 8. DNS Queries")
+    # 8. DNS Queries & TLS SNI / PCAP-Lite
+    lines.append("## 8. DNS Queries & TLS SNI / PCAP-Lite")
     if summary.dns_queries:
         for dq in summary.dns_queries[:60]:
             ips_str = ", ".join(dq.resolved_ips) if dq.resolved_ips else "unresolved"
@@ -406,6 +420,18 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
             lines.append(f"- ... ({len(summary.dns_queries) - 60} additional DNS queries omitted)")
     else:
         lines.append("- No DNS queries captured.")
+    if summary.tls_sni_records:
+        lines.append("")
+        lines.append("### Captured TLS SNI / HTTP Host (C2 Inspection)")
+        for rec in summary.tls_sni_records[:40]:
+            proto = rec.get("protocol", "TLS")
+            host = defang_domain(str(rec.get("sni") or rec.get("host") or ""))
+            rip = defang_ip(str(rec.get("remote_ip") or ""))
+            rport = rec.get("remote_port", "")
+            path_part = f" path=`{_one_line(rec.get('path'), 80)}`" if rec.get("path") else ""
+            lines.append(f"- `{proto}` `{host}` -> `{rip}:{rport}`{path_part}")
+    if summary.pcap_path:
+        lines.append(f"- **PCAP-Lite Artifact:** `{summary.pcap_path}` (openable in Wireshark)")
     lines.append("")
 
     # 9. Key File / Registry / ETW / Evasion / Self-Protect Events
@@ -477,6 +503,20 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
             _append_capped_list(lines, "Evasion Strings", md.evasion_strings, limit=20)
     else:
         lines.append("- No memory dumps recorded.")
+    lines.append("")
+
+    # 13. YARA Rule Matches
+    lines.append("## 13. YARA Rule Matches")
+    if summary.yara_matches:
+        for ym in summary.yara_matches[:40]:
+            mitre_p = f" | MITRE=`{ym.get('mitre_id')}`" if ym.get("mitre_id") else ""
+            m_strs = ", ".join(ym.get("matched_strings", [])[:6])
+            lines.append(
+                f"- **[{ym.get('severity', 'HIGH')}]** `{ym.get('rule_name')}` ({ym.get('source_type', 'file')}){mitre_p} "
+                f"| target: `{_one_line(ym.get('target'), 160)}` | strings: `{m_strs}`"
+            )
+    else:
+        lines.append("- No YARA signatures matched.")
     lines.append("")
 
     # 12. Defanged IOCs (Safe to Share)

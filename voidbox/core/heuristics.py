@@ -294,6 +294,26 @@ RULES_CATALOG: list[HeuristicRule] = [
         mitre_id="T1055",
         mitre_tactic="Defense Evasion",
     ),
+    HeuristicRule(
+        rule_id="SUSP_YARA_MATCH",
+        title="YARA Rule Match (Suspicious Indicator)",
+        verdict_tier=VerdictStatus.SUSPICIOUS,
+        score_delta=25,
+        description="A YARA signature matched a dropped file or process memory buffer.",
+        example="YARA rule matching suspicious scripting or staging indicators.",
+        mitre_id="T1027",
+        mitre_tactic="Defense Evasion",
+    ),
+    HeuristicRule(
+        rule_id="DANG_YARA_MATCH",
+        title="YARA Malware Signature Match",
+        verdict_tier=VerdictStatus.DANGEROUS,
+        score_delta=65,
+        description="A high/critical severity YARA rule matched a dropped file, target binary, or memory buffer.",
+        example="YARA match on VoidBox_Infostealer_Browser_Targets or VoidBox_Process_Injection_APIs.",
+        mitre_id="T1027",
+        mitre_tactic="Defense Evasion",
+    ),
 ]
 
 _RULES_BY_ID: dict[str, HeuristicRule] = {rule.rule_id: rule for rule in RULES_CATALOG}
@@ -1147,6 +1167,22 @@ class HeuristicEngine:
         elapsed_ms: float,
         emit_queue: list[dict],
     ) -> None:
+        if (event.action or "").upper() == "YARA_MATCH":
+            y_sev = str(details.get("severity") or event.severity.value).upper()
+            rule_id = "DANG_YARA_MATCH" if y_sev in ("HIGH", "CRITICAL") else "SUSP_YARA_MATCH"
+            y_name = str(details.get("rule_name") or "unknown")
+            y_src = str(details.get("source_type") or "file")
+            y_mitre = str(details.get("mitre_id") or "")
+            ev_txt = f"YARA[{y_src}] {y_name} ({y_mitre or 'signature'}) on {event.target}"
+            self._record_rule_locked(
+                rule_id,
+                evidence=ev_txt[:220],
+                elapsed_ms=elapsed_ms,
+                pid=pid,
+                emit_queue=emit_queue,
+            )
+            return
+
         webhooks = [str(x) for x in details.get("webhooks", [])]
         urls = [str(x) for x in details.get("urls", [])]
         commands = [str(x) for x in details.get("commands", [])]

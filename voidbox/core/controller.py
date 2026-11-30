@@ -41,6 +41,7 @@ from voidbox.core.target_launcher import (
     build_target_metadata,
     launch_suspended_in_job,
 )
+from voidbox.core.yara_engine import YaraEngine
 from voidbox.core.win32_native import (
     JobObjectManager,
     close_handle,
@@ -58,6 +59,7 @@ from voidbox.monitors.network_monitor import FirewallController, NetworkAndDnsMo
 from voidbox.monitors.process_monitor import ProcessMonitor
 from voidbox.monitors.registry_monitor import RegistryMonitor
 from voidbox.monitors.self_protect import SelfProtectWatchdog, remediate_sabotaged_policies
+from voidbox.monitors.tls_sni_monitor import TlsSniPcapMonitor
 
 
 class AnalysisController:
@@ -68,6 +70,7 @@ class AnalysisController:
         self.heuristics = HeuristicEngine(self.event_bus)
         self.firewall = FirewallController()
         self.memory_dumper = MemoryStringsDumper()
+        self.yara_engine = YaraEngine()
 
         self._lock = threading.RLock()
         self._stop_signal = threading.Event()
@@ -97,6 +100,9 @@ class AnalysisController:
         self._before_snapshot: Optional[SystemSnapshot] = None
         self._system_diff: Optional[SystemDiff] = None
         self._memory_dumps: list[MemoryDumpResult] = []
+        self._yara_matches: list[dict[str, Any]] = []
+        self._yara_seen_keys: set[tuple[str, str, str]] = set()
+        self._yara_scanned_files: set[str] = set()
         self._kill_switch: KillSwitchRecord = KillSwitchRecord()
         self._last_summary: Optional[SessionSummary] = None
 
@@ -105,6 +111,7 @@ class AnalysisController:
         self._file_mon: Optional[FileMonitor] = None
         self._registry_mon: Optional[RegistryMonitor] = None
         self._network_mon: Optional[NetworkAndDnsMonitor] = None
+        self._tls_mon: Optional[TlsSniPcapMonitor] = None
         self._evasion_mon: Optional[EvasionAndEventLogMonitor] = None
         self._self_protect: Optional[SelfProtectWatchdog] = None
         self._timeout_thread: Optional[threading.Thread] = None
@@ -203,6 +210,9 @@ class AnalysisController:
             self._metadata = metadata
             self._system_diff = None
             self._memory_dumps = []
+            self._yara_matches = []
+            self._yara_seen_keys = set()
+            self._yara_scanned_files = set()
             self._kill_switch = KillSwitchRecord()
             self._export_paths = []
             self._last_summary = None
@@ -296,6 +306,7 @@ class AnalysisController:
                 extra_dirs=extra_dirs,
                 exclude_prefixes=exclude_prefixes,
                 protect_dirs=protect_dirs,
+                on_dropped_file=self._scan_dropped_file_yara,
             )
             self._registry_mon = RegistryMonitor(self.event_bus)
             self._network_mon = NetworkAndDnsMonitor(
@@ -304,6 +315,8 @@ class AnalysisController:
                 firewall=self.firewall,
                 get_process_name=self._lookup_process_name,
             )
+            pcap_file = (self._session_dirs[0] / "capture_lite.pcap") if self._session_dirs else None
+            self._tls_mon = TlsSniPcapMonitor(self.event_bus, pcap_path=pcap_file)
             self._evasion_mon = EvasionAndEventLogMonitor(
                 self.event_bus,
                 get_processes=self._process_mon.get_processes,
@@ -323,6 +336,7 @@ class AnalysisController:
                 self._file_mon,
                 self._registry_mon,
                 self._network_mon,
+                self._tls_mon,
                 self._evasion_mon,
                 self._self_protect,
             ]
@@ -376,6 +390,9 @@ class AnalysisController:
                 with self._lock:
                     self._timeout_total_seconds = 0
                     self._timeout_deadline_perf = None
+
+            if config.mode == TargetMode.FILE and config.file_path.strip():
+                self._scan_dropped_file_yara(config.file_path.strip())
 
             return True, f"Session {session_id} started (Root PID {pid})."
         except Exception as exc:
@@ -680,7 +697,71 @@ class AnalysisController:
             if self._evasion_mon is not None:
                 self._evasion_mon.inspect_memory_for_evasion(dump)
 
+            # Run YARA signatures across extracted memory indicators
+            mem_blob_parts = (
+                dump.urls
+                + dump.webhooks
+                + dump.commands
+                + dump.registry_paths
+                + dump.file_paths
+                + dump.suspicious_apis
+                + dump.evasion_strings
+            )
+            if mem_blob_parts and self.yara_engine.rule_count > 0:
+                blob = "\n".join(mem_blob_parts).encode("utf-8", errors="ignore")
+                y_matches = self.yara_engine.scan_bytes(
+                    blob,
+                    target=f"PID {dump.pid} ({dump.process_name or 'process'})",
+                    source_type="memory",
+                )
+                self._record_yara_matches(y_matches, pid=dump.pid, process_name=dump.process_name)
+
         return results
+
+    def _record_yara_matches(
+        self,
+        matches: list[Any],
+        pid: Optional[int] = None,
+        process_name: str = "",
+    ) -> None:
+        for ym in matches:
+            key = (ym.rule_name, ym.source_type, ym.target)
+            with self._lock:
+                if key in self._yara_seen_keys:
+                    continue
+                self._yara_seen_keys.add(key)
+                ym_dict = ym.to_dict()
+                self._yara_matches.append(ym_dict)
+            sev = Severity.CRITICAL if ym.severity == "CRITICAL" else (Severity.HIGH if ym.severity == "HIGH" else Severity.MEDIUM)
+            self.event_bus.emit(
+                EventCategory.MEMORY,
+                sev,
+                "YARA_MATCH",
+                f"YARA [{ym.source_type}] matched {ym.rule_name} ({ym.mitre_id or ym.namespace}) on {ym.target}",
+                pid=pid,
+                process_name=process_name,
+                target=ym.target,
+                details=ym_dict,
+            )
+
+    def _scan_dropped_file_yara(self, file_path: str) -> None:
+        if self.yara_engine.rule_count <= 0 or not file_path:
+            return
+        norm = file_path.lower()
+        with self._lock:
+            if norm in self._yara_scanned_files or len(self._yara_scanned_files) >= 64:
+                return
+            self._yara_scanned_files.add(norm)
+
+        def _worker() -> None:
+            try:
+                matches = self.yara_engine.scan_file(file_path)
+                if matches:
+                    self._record_yara_matches(matches)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="VoidBox-YaraScan", daemon=True).start()
 
     def _handle_tamper_trigger(self, reason: str, offending_pid: Optional[int]) -> None:
         with self._lock:
@@ -766,6 +847,7 @@ class AnalysisController:
             for m in (
                 self._self_protect,
                 self._evasion_mon,
+                self._tls_mon,
                 self._network_mon,
                 self._registry_mon,
                 self._file_mon,
@@ -814,6 +896,17 @@ class AnalysisController:
             system_diff=self._system_diff,
             kill_switch=self._kill_switch,
             blocked_ips=blocked_ips,
+            yara_matches=list(self._yara_matches),
+            tls_sni_records=(
+                self._tls_mon.get_captured_sni()
+                if self._tls_mon is not None
+                else (list(self._last_summary.tls_sni_records) if self._last_summary else [])
+            ),
+            pcap_path=(
+                self._tls_mon.pcap_path_str
+                if self._tls_mon is not None
+                else (self._last_summary.pcap_path if self._last_summary else "")
+            ),
             events=self.event_bus.get_all_events(),
             export_paths=list(self._export_paths),
         )

@@ -2,6 +2,14 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+- **YARA Rule Scanning (`voidbox/core/yara_engine.py` + `rules/yara/voidbox_builtin.yar`)**: Built-in pure-Python YARA-compatible scanner (with automatic `yara-python` acceleration when installed) supporting text (`ascii`, `wide`, `nocase`, `fullword`), hex byte patterns (`{ 4D 5A ?? 00 }`), regexes, and boolean/quantifier/filesize conditions. Automatically scans target files, dropped staging executables, and extracted process memory indicators, mapping matches to MITRE ATT&CK and `DANG_YARA_MATCH` / `SUSP_YARA_MATCH` heuristic rules.
+- **Driverless PCAP-Lite & TLS SNI / HTTP Host Capture (`voidbox/monitors/tls_sni_monitor.py`)**: Uses elevated Windows `SIO_RCVALL` raw IPv4 sockets (zero Npcap/WinPcap drivers required) to extract plaintext TLS ClientHello SNI hostnames and HTTP `Host:` headers for deeper C2 inspection, streaming Wireshark-compatible `capture_lite.pcap` (`LINKTYPE_RAW`) artifacts into each session report folder.
+- **Host Noise Reduction**: Filtered Python bytecode cache writes (`__pycache__`, `.pyc`, `.pyo`) and internal `capture_lite.pcap` writes in `FileMonitor` to reduce false-positive bursts when testing on host OS.
+- **AI Report & Defanged IOC Integration**: Added `## 13. YARA Rule Matches`, `Captured TLS SNI / HTTP Host` + `PCAP-Lite Artifact` in `AI_Analysis_Report.md`, and automatic defanging of captured SNI C2 hostnames/IPs.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

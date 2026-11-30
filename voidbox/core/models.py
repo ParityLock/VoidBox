@@ -267,5 +267,8 @@ class SessionSummary(_SerializableMixin):
     system_diff: Optional[SystemDiff] = None
     kill_switch: KillSwitchRecord = field(default_factory=KillSwitchRecord)
     blocked_ips: list[str] = field(default_factory=list)
+    yara_matches: list[dict[str, Any]] = field(default_factory=list)
+    tls_sni_records: list[dict[str, Any]] = field(default_factory=list)
+    pcap_path: str = ""
     events: list[TelemetryEvent] = field(default_factory=list)
     export_paths: list[str] = field(default_factory=list)

@@ -35,6 +35,8 @@
 | **Memory Strings Dumper & Anti-VM/ETW** | Pure-ctypes `VirtualQueryEx` / `ReadProcessMemory` scanner extracting URLs, IPs, Discord/Telegram webhooks, commands, registry/file paths, injection APIs, and anti-VM strings. Includes sleep-stalling detection and `wevtutil` tailing for PowerShell 4104, Sysmon, Defender, and DNS logs. |
 | **Win+R (ClickFix) Deobfuscator** | Dedicated mode for analyzing raw `Win+R` social-engineering commands. Statically strips `^` carets and PowerShell backticks, decodes `-enc` / `FromBase64String` (UTF-16LE & UTF-8), extracts URLs/LOLBins before detonation, and runs them inside the Job Object. |
 | **MITRE ATT&CK & Community Rules** | Maps ATT&CK technique IDs (`T1059.001`, `T1547.001`, `T1562.001`, `T1055`, `T1486`, etc.) across all detections and loads external JSON/YAML rules from [`rules/community_rules.json`](rules/community_rules.json) and `%LOCALAPPDATA%\VoidBox\rules\`. |
+| **YARA Rule Scanning** | Built-in pure-Python YARA-compatible scanner (with automatic `yara-python` acceleration if installed) loading `.yar`/`.yara` signatures from [`rules/yara/`](rules/yara/voidbox_builtin.yar) and `%LOCALAPPDATA%\VoidBox\rules\yara\` to scan targets, dropped staging executables, and extracted memory buffers. |
+| **Driverless PCAP-Lite & TLS SNI** | Uses elevated Windows `SIO_RCVALL` raw IPv4 sockets (no Npcap/WinPcap drivers required) to extract plaintext TLS ClientHello SNI hostnames and HTTP `Host:` headers for deeper C2 inspection, streaming Wireshark-compatible `capture_lite.pcap` files into each session report folder. |
 | **Self-Protect Kill-Switch** | Watches for `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD`, killer commands (`taskkill` against TaskMgr or VoidBox), and protected file tampering. On trigger: freezes via `NtSuspendProcess`, dumps memory, kills the Job Object tree, remediates HKCU policies, and logs the exact stop cause. |
 | **Defanged IOCs & AI Triage Reports** | Streams `events.jsonl` live using Win32 `CreateFileW(FILE_SHARE_READ)` locking, exports `AI_Analysis_Report.md` (with safe defanged IOCs `hxxps://`, `1[.]2[.]3[.]4`) + `report.json`, and offers a bounded **Copy AI Prompt** button for instant LLM paste. |
 
@@ -88,7 +90,7 @@ Zero fragile third-party drivers or heavy runtimes: all low-level Windows APIs l
 - **Occasional 1-2/68 VirusTotal false positives:** PyInstaller `--onefile` binaries combined with low-level Win32 analysis APIs (`CreateProcessW(CREATE_SUSPENDED)`, `ReadProcessMemory`, `NtSuspendProcess`) commonly trigger generic heuristic flags from minor AV engines.
 - **Reproducible CI builds & SHA-256 verification:** Every official release archive is compiled transparently on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) directly from the public source tree, along with a matching `SHA256SUMS.txt`. You can verify the downloaded archive in PowerShell:
   ```powershell
-  Get-FileHash .\VoidBox-v1.1.0-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.2.0-windows-x64.zip -Algorithm SHA256
   ```
 - **Prefer zero binaries?** Run directly from readable source code using Option 2 below.
 
@@ -143,8 +145,8 @@ VoidBox is designed strictly for **defensive security research, blue-team malwar
 - [x] **MITRE ATT&CK Technique Mapping** (`T1059.001`, `T1547.001`, `T1055`, etc.) attached to every rule in `RULES_CATALOG`, displayed in GUI tables and exported reports *(v1.1.0)*.
 - [x] **External JSON/YAML Heuristic Rules** (`rules/community_rules.json`) so the community can contribute new behavioral detections without editing Python code *(v1.1.0)*.
 - [x] **Defanged IOC Export** (`hxxps://`, `1[.]2[.]3[.]4`) plus a bounded **Copy AI Prompt** button for instant triage paste into LLMs *(v1.1.0)*.
-- [ ] **YARA Rule Scanning** on dropped executables and dumped memory regions *(v1.2)*.
-- [ ] **PCAP-Lite / TLS SNI Capture** for deeper C2 inspection *(v1.2)*.
+- [x] **YARA Rule Scanning** on target binaries, dropped executables, and extracted memory indicators *(v1.2.0)*.
+- [x] **Driverless PCAP-Lite / TLS SNI Capture** (`capture_lite.pcap` + ClientHello SNI & HTTP Host extraction) for deeper C2 inspection *(v1.2.0)*.
 
 ## License
 
