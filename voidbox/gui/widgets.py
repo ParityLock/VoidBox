@@ -38,7 +38,7 @@ from PyQt5.QtWidgets import (
 
 from voidbox.core.models import HeuristicRule, VerdictStatus
 from voidbox.core.paths import find_built_exe_path
-from voidbox.gui.theme import VERDICT_BADGES, VERDICT_COLORS
+from voidbox.gui.theme import BADGE_STYLES, PALETTE, VERDICT_BADGES, VERDICT_COLORS
 
 
 def format_elapsed_ms(elapsed_ms: float) -> str:
@@ -240,6 +240,7 @@ class VerdictBanner(QFrame):
         root.addLayout(top_row)
         root.addWidget(self.reason_label)
 
+        self._last_state: Optional[dict[str, Any]] = None
         self.update_state(
             verdict=VerdictStatus.IDLE,
             score=0,
@@ -250,6 +251,10 @@ class VerdictBanner(QFrame):
             is_sandbox=False,
             frozen=False,
         )
+
+    def refresh_theme(self) -> None:
+        if self._last_state is not None:
+            self.update_state(**self._last_state)
 
     def update_state(
         self,
@@ -262,6 +267,16 @@ class VerdictBanner(QFrame):
         is_sandbox: bool,
         frozen: bool = False,
     ) -> None:
+        self._last_state = {
+            "verdict": verdict,
+            "score": score,
+            "reason": reason,
+            "elapsed_ms": elapsed_ms,
+            "remaining_s": remaining_s,
+            "is_admin": is_admin,
+            "is_sandbox": is_sandbox,
+            "frozen": frozen,
+        }
         v_status = _coerce_verdict(verdict)
         bg_hex, border_hex, text_hex = VERDICT_COLORS.get(
             v_status, VERDICT_COLORS[VerdictStatus.IDLE]
@@ -274,34 +289,45 @@ class VerdictBanner(QFrame):
         )
         self.verdict_pill.setText(badge_text)
         self.verdict_pill.setStyleSheet(
-            f"background-color: #0b0f17; color: {text_hex}; "
+            f"background-color: {PALETTE.get('pill_bg', '#0b0f17')}; color: {text_hex}; "
             f"border: 1px solid {border_hex}; border-radius: 4px; "
             f"padding: 5px 12px;"
         )
 
+        f_bg, f_fg, f_bd = BADGE_STYLES.get("frozen", ("#451a03", "#fcd34d", "#f59e0b"))
+        self.frozen_pill.setStyleSheet(_BADGE_QSS.format(bg=f_bg, fg=f_fg, border=f_bd))
         self.frozen_pill.setVisible(bool(frozen))
         self.score_label.setText(f"Score: {score}")
         self.score_label.setStyleSheet(f"color: {text_hex};")
 
         self.elapsed_label.setText(f"Elapsed: {format_elapsed_ms(elapsed_ms)}")
-        self.elapsed_label.setStyleSheet("color: #e5e7eb;")
+        self.elapsed_label.setStyleSheet(f"color: {PALETTE.get('elapsed_fg', '#e5e7eb')};")
 
         self.countdown_label.setText(f"Countdown: {format_countdown(remaining_s)}")
-        self.countdown_label.setStyleSheet("color: #93c5fd;" if remaining_s is not None else "color: #9ca3af;")
+        cd_color = (
+            PALETTE.get("countdown_fg", "#93c5fd")
+            if remaining_s is not None
+            else PALETTE.get("countdown_idle_fg", "#9ca3af")
+        )
+        self.countdown_label.setStyleSheet(f"color: {cd_color};")
 
         if is_admin:
             self.admin_badge.setText("[ADMIN]")
-            self.admin_badge.setStyleSheet(_BADGE_QSS.format(bg="#052e16", fg="#86efac", border="#22c55e"))
+            a_bg, a_fg, a_bd = BADGE_STYLES.get("admin_on", ("#052e16", "#86efac", "#22c55e"))
+            self.admin_badge.setStyleSheet(_BADGE_QSS.format(bg=a_bg, fg=a_fg, border=a_bd))
         else:
             self.admin_badge.setText("[NON-ADMIN]")
-            self.admin_badge.setStyleSheet(_BADGE_QSS.format(bg="#241906", fg="#fcd34d", border="#f59e0b"))
+            a_bg, a_fg, a_bd = BADGE_STYLES.get("admin_off", ("#241906", "#fcd34d", "#f59e0b"))
+            self.admin_badge.setStyleSheet(_BADGE_QSS.format(bg=a_bg, fg=a_fg, border=a_bd))
 
         if is_sandbox:
             self.sandbox_badge.setText("[SANDBOX]")
-            self.sandbox_badge.setStyleSheet(_BADGE_QSS.format(bg="#082f49", fg="#7dd3fc", border="#38bdf8"))
+            s_bg, s_fg, s_bd = BADGE_STYLES.get("sandbox_on", ("#082f49", "#7dd3fc", "#38bdf8"))
+            self.sandbox_badge.setStyleSheet(_BADGE_QSS.format(bg=s_bg, fg=s_fg, border=s_bd))
         else:
             self.sandbox_badge.setText("[HOST]")
-            self.sandbox_badge.setStyleSheet(_BADGE_QSS.format(bg="#1f2937", fg="#d1d5db", border="#4b5563"))
+            s_bg, s_fg, s_bd = BADGE_STYLES.get("sandbox_off", ("#1f2937", "#d1d5db", "#4b5563"))
+            self.sandbox_badge.setStyleSheet(_BADGE_QSS.format(bg=s_bg, fg=s_fg, border=s_bd))
 
         clean_reason = reason.strip() if reason else f"Verdict status: {v_status.value}"
         self.reason_label.setText(clean_reason)

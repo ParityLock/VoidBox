@@ -1,16 +1,10 @@
-"""Dark, Any.Run-style PyQt5 theme and verdict color palette for VoidBox.
+"""Multi-theme PyQt5 styling (Dark Legacy, Full Dark OLED, Light) for VoidBox.
 
 Public API (imported by main.py / main_window.py / widgets.py):
     DARK_QSS, VERDICT_COLORS, VERDICT_BADGES, SEVERITY_COLORS, PALETTE,
-    apply_theme(app), build_qss()
-
-Styling hooks available to widgets:
-    QPushButton: objectName PrimaryButton / SuccessButton / WarningButton /
-                 DangerButton, or property role = primary|success|warning|danger|ghost
-    QLabel:      objectName SectionTitle / PageTitle / MutedLabel / StatusBadge,
-                 or property role = title|muted
-    QFrame:      objectName Card / Toolbar / Sidebar
-    Monospace:   objectName MonospaceView / MonospaceInput
+    BADGE_STYLES, DEFAULT_THEME, THEME_LABELS,
+    apply_theme(app, theme_name=None), build_qss(), get_active_theme(),
+    get_active_qss(), load_saved_theme(), save_theme_preference(theme_name)
 
 Design rules (avoid text clipping):
     * No font-weight / font-size / letter-spacing on QTabBar::tab - Qt measures
@@ -21,40 +15,182 @@ Design rules (avoid text clipping):
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
+from typing import Any
 
 from voidbox.core.models import Severity, VerdictStatus
+from voidbox.core.paths import get_writable_data_dir
 
-# --------------------------------------------------------------------------- #
-# Palette
-# --------------------------------------------------------------------------- #
-PALETTE: dict[str, str] = {
-    "bg": "#0e1117",           # window background
-    "surface": "#151a23",      # cards, panes, group boxes
-    "surface_alt": "#1b2130",  # inputs, hovered rows, header
-    "surface_hi": "#232b3d",   # hover on buttons
-    "border": "#262f40",
-    "border_hi": "#36415a",
-    "text": "#e6e9ef",
-    "muted": "#8b95a7",
-    "disabled": "#4b5466",
-    "accent": "#3b82f6",
-    "accent_hi": "#60a5fa",
-    "accent_lo": "#1d4ed8",
-    "accent_bg": "#1e3a5f",    # selection background
-    "good": "#22c55e",
-    "warn": "#f59e0b",
-    "danger": "#ef4444",
+DEFAULT_THEME = "dark"
+
+THEME_LABELS: dict[str, str] = {
+    "dark": "Dark (Legacy)",
+    "full_dark": "Full Dark (OLED)",
+    "light": "Light",
 }
 
-# Maps each VerdictStatus to (background_hex, border_hex, text_hex).
-VERDICT_COLORS: dict[VerdictStatus, tuple[str, str, str]] = {
-    VerdictStatus.IDLE: ("#151a23", "#36415a", "#8b95a7"),
-    VerdictStatus.GOOD: ("#0b2a1a", "#22c55e", "#86efac"),
-    VerdictStatus.SUSPICIOUS: ("#2b2008", "#f59e0b", "#fcd34d"),
-    VerdictStatus.DANGEROUS: ("#2e1010", "#ef4444", "#fca5a5"),
-    VerdictStatus.KILLED: ("#3a0c0c", "#dc2626", "#fecaca"),
+_THEME_SPECS: dict[str, dict[str, Any]] = {
+    "dark": {
+        "palette": {
+            "bg": "#0e1117",
+            "surface": "#151a23",
+            "surface_alt": "#1b2130",
+            "surface_hi": "#232b3d",
+            "alt_row": "#181e29",
+            "border": "#262f40",
+            "border_hi": "#36415a",
+            "scroll_hover": "#4a5672",
+            "text": "#e6e9ef",
+            "muted": "#8b95a7",
+            "disabled": "#4b5466",
+            "accent": "#3b82f6",
+            "accent_hi": "#60a5fa",
+            "accent_lo": "#1d4ed8",
+            "accent_bg": "#1e3a5f",
+            "good": "#22c55e",
+            "warn": "#f59e0b",
+            "danger": "#ef4444",
+            "kill_bg": "#3a0c0c",
+            "kill_fg": "#fecaca",
+            "pill_bg": "#0b0f17",
+            "elapsed_fg": "#e5e7eb",
+            "countdown_fg": "#93c5fd",
+            "countdown_idle_fg": "#9ca3af",
+            "btn_success": ("#14532d", "#22c55e", "#dcfce7", "#166534", "#0f3d22"),
+            "btn_warning": ("#4a3206", "#d97706", "#fef3c7", "#5c3f08", "#3a2805"),
+            "btn_danger": ("#5b1414", "#dc2626", "#fee2e2", "#7f1d1d", "#450a0a"),
+        },
+        "verdict": {
+            VerdictStatus.IDLE: ("#151a23", "#36415a", "#8b95a7"),
+            VerdictStatus.GOOD: ("#0b2a1a", "#22c55e", "#86efac"),
+            VerdictStatus.SUSPICIOUS: ("#2b2008", "#f59e0b", "#fcd34d"),
+            VerdictStatus.DANGEROUS: ("#2e1010", "#ef4444", "#fca5a5"),
+            VerdictStatus.KILLED: ("#3a0c0c", "#dc2626", "#fecaca"),
+        },
+        "severity": {
+            Severity.INFO: ("#e6e9ef", "#151a23"),
+            Severity.GOOD: ("#86efac", "#0f241a"),
+            Severity.LOW: ("#93c5fd", "#132036"),
+            Severity.MEDIUM: ("#fcd34d", "#2a2210"),
+            Severity.HIGH: ("#fca5a5", "#2e1515"),
+            Severity.CRITICAL: ("#fecaca", "#3a1010"),
+        },
+        "badges": {
+            "frozen": ("#451a03", "#fcd34d", "#f59e0b"),
+            "admin_on": ("#052e16", "#86efac", "#22c55e"),
+            "admin_off": ("#241906", "#fcd34d", "#f59e0b"),
+            "sandbox_on": ("#082f49", "#7dd3fc", "#38bdf8"),
+            "sandbox_off": ("#1f2937", "#d1d5db", "#4b5563"),
+        },
+    },
+    "full_dark": {
+        "palette": {
+            "bg": "#000000",
+            "surface": "#070709",
+            "surface_alt": "#101014",
+            "surface_hi": "#18181f",
+            "alt_row": "#0b0b0f",
+            "border": "#1e1e26",
+            "border_hi": "#2e2e3b",
+            "scroll_hover": "#424255",
+            "text": "#f3f4f6",
+            "muted": "#8e95a5",
+            "disabled": "#454a57",
+            "accent": "#3b82f6",
+            "accent_hi": "#60a5fa",
+            "accent_lo": "#1d4ed8",
+            "accent_bg": "#172d4d",
+            "good": "#22c55e",
+            "warn": "#f59e0b",
+            "danger": "#ef4444",
+            "kill_bg": "#2b0606",
+            "kill_fg": "#fecaca",
+            "pill_bg": "#000000",
+            "elapsed_fg": "#f3f4f6",
+            "countdown_fg": "#93c5fd",
+            "countdown_idle_fg": "#8e95a5",
+            "btn_success": ("#0b351c", "#22c55e", "#dcfce7", "#114727", "#072613"),
+            "btn_warning": ("#362304", "#d97706", "#fef3c7", "#4a3006", "#291a03"),
+            "btn_danger": ("#420b0b", "#dc2626", "#fee2e2", "#5c1111", "#300707"),
+        },
+        "verdict": {
+            VerdictStatus.IDLE: ("#070709", "#2e2e3b", "#8e95a5"),
+            VerdictStatus.GOOD: ("#051d11", "#22c55e", "#86efac"),
+            VerdictStatus.SUSPICIOUS: ("#1f1604", "#f59e0b", "#fcd34d"),
+            VerdictStatus.DANGEROUS: ("#210808", "#ef4444", "#fca5a5"),
+            VerdictStatus.KILLED: ("#2b0606", "#dc2626", "#fecaca"),
+        },
+        "severity": {
+            Severity.INFO: ("#f3f4f6", "#070709"),
+            Severity.GOOD: ("#86efac", "#061b10"),
+            Severity.LOW: ("#93c5fd", "#091526"),
+            Severity.MEDIUM: ("#fcd34d", "#1d1606"),
+            Severity.HIGH: ("#fca5a5", "#210a0a"),
+            Severity.CRITICAL: ("#fecaca", "#2b0606"),
+        },
+        "badges": {
+            "frozen": ("#301302", "#fcd34d", "#f59e0b"),
+            "admin_on": ("#032110", "#86efac", "#22c55e"),
+            "admin_off": ("#1f1504", "#fcd34d", "#f59e0b"),
+            "sandbox_on": ("#052033", "#7dd3fc", "#38bdf8"),
+            "sandbox_off": ("#12141a", "#d1d5db", "#3a3f4b"),
+        },
+    },
+    "light": {
+        "palette": {
+            "bg": "#f3f5f8",
+            "surface": "#ffffff",
+            "surface_alt": "#eef2f6",
+            "surface_hi": "#e2e8f0",
+            "alt_row": "#f8fafc",
+            "border": "#d0d7de",
+            "border_hi": "#94a3b8",
+            "scroll_hover": "#64748b",
+            "text": "#0f172a",
+            "muted": "#475569",
+            "disabled": "#94a3b8",
+            "accent": "#2563eb",
+            "accent_hi": "#1d4ed8",
+            "accent_lo": "#1e40af",
+            "accent_bg": "#2563eb",
+            "good": "#16a34a",
+            "warn": "#d97706",
+            "danger": "#dc2626",
+            "kill_bg": "#fee2e2",
+            "kill_fg": "#991b1b",
+            "pill_bg": "#ffffff",
+            "elapsed_fg": "#1e293b",
+            "countdown_fg": "#1d4ed8",
+            "countdown_idle_fg": "#64748b",
+            "btn_success": ("#dcfce7", "#16a34a", "#14532d", "#bbf7d0", "#86efac"),
+            "btn_warning": ("#fef3c7", "#d97706", "#78350f", "#fde68a", "#fcd34d"),
+            "btn_danger": ("#fee2e2", "#dc2626", "#991b1b", "#fecaca", "#fca5a5"),
+        },
+        "verdict": {
+            VerdictStatus.IDLE: ("#ffffff", "#cbd5e1", "#475569"),
+            VerdictStatus.GOOD: ("#ecfdf5", "#16a34a", "#166534"),
+            VerdictStatus.SUSPICIOUS: ("#fffbeb", "#d97706", "#92400e"),
+            VerdictStatus.DANGEROUS: ("#fef2f2", "#dc2626", "#991b1b"),
+            VerdictStatus.KILLED: ("#fee2e2", "#b91c1c", "#7f1d1d"),
+        },
+        "severity": {
+            Severity.INFO: ("#0f172a", "#ffffff"),
+            Severity.GOOD: ("#166534", "#ecfdf5"),
+            Severity.LOW: ("#1d4ed8", "#eff6ff"),
+            Severity.MEDIUM: ("#92400e", "#fffbeb"),
+            Severity.HIGH: ("#b91c1c", "#fef2f2"),
+            Severity.CRITICAL: ("#7f1d1d", "#fee2e2"),
+        },
+        "badges": {
+            "frozen": ("#fef3c7", "#92400e", "#d97706"),
+            "admin_on": ("#dcfce7", "#166534", "#16a34a"),
+            "admin_off": ("#fef3c7", "#92400e", "#d97706"),
+            "sandbox_on": ("#e0f2fe", "#075985", "#0284c7"),
+            "sandbox_off": ("#e2e8f0", "#334155", "#94a3b8"),
+        },
+    },
 }
 
 VERDICT_BADGES: dict[VerdictStatus, str] = {
@@ -65,22 +201,92 @@ VERDICT_BADGES: dict[VerdictStatus, str] = {
     VerdictStatus.KILLED: "KILLED",
 }
 
-SEVERITY_COLORS: dict[Severity, tuple[str, str]] = {
-    # (foreground_hex, subtle_row_bg_hex)
-    Severity.INFO: ("#e6e9ef", "#151a23"),
-    Severity.GOOD: ("#86efac", "#0f241a"),
-    Severity.LOW: ("#93c5fd", "#132036"),
-    Severity.MEDIUM: ("#fcd34d", "#2a2210"),
-    Severity.HIGH: ("#fca5a5", "#2e1515"),
-    Severity.CRITICAL: ("#fecaca", "#3a1010"),
-}
+# Active mutable tables updated in-place on theme switch so existing imports stay in sync.
+PALETTE: dict[str, Any] = dict(_THEME_SPECS[DEFAULT_THEME]["palette"])
+VERDICT_COLORS: dict[VerdictStatus, tuple[str, str, str]] = dict(_THEME_SPECS[DEFAULT_THEME]["verdict"])
+SEVERITY_COLORS: dict[Severity, tuple[str, str]] = dict(_THEME_SPECS[DEFAULT_THEME]["severity"])
+BADGE_STYLES: dict[str, tuple[str, str, str]] = dict(_THEME_SPECS[DEFAULT_THEME]["badges"])
+
+_ACTIVE_THEME: str = DEFAULT_THEME
+_ACTIVE_QSS: str = ""
 
 _UI_FONT = '"Segoe UI", "Inter", Arial, sans-serif'
 _MONO_FONT = '"Cascadia Mono", Consolas, "Courier New", monospace'
 
 
-def _button_variant(selector_names: list[str], bg: str, border: str, fg: str,
-                    hover_bg: str, pressed_bg: str) -> str:
+def normalize_theme_name(theme_name: str | None) -> str:
+    key = (theme_name or "").strip().lower()
+    return key if key in _THEME_SPECS else DEFAULT_THEME
+
+
+def get_active_theme() -> str:
+    return _ACTIVE_THEME
+
+
+def get_active_qss() -> str:
+    return _ACTIVE_QSS or DARK_QSS
+
+
+def _settings_path():
+    return get_writable_data_dir() / "ui_settings.json"
+
+
+def load_saved_theme() -> str:
+    try:
+        path = _settings_path()
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return normalize_theme_name(str(data.get("theme", DEFAULT_THEME)))
+    except Exception:
+        pass
+    return DEFAULT_THEME
+
+
+def save_theme_preference(theme_name: str) -> None:
+    chosen = normalize_theme_name(theme_name)
+    try:
+        path = _settings_path()
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        data["theme"] = chosen
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _activate_palette(theme_name: str) -> str:
+    global _ACTIVE_THEME
+    chosen = normalize_theme_name(theme_name)
+    spec = _THEME_SPECS[chosen]
+    PALETTE.clear()
+    PALETTE.update(spec["palette"])
+    VERDICT_COLORS.clear()
+    VERDICT_COLORS.update(spec["verdict"])
+    SEVERITY_COLORS.clear()
+    SEVERITY_COLORS.update(spec["severity"])
+    BADGE_STYLES.clear()
+    BADGE_STYLES.update(spec["badges"])
+    _ACTIVE_THEME = chosen
+    return chosen
+
+
+def _button_variant(
+    selector_names: list[str],
+    bg: str,
+    border: str,
+    fg: str,
+    hover_bg: str,
+    pressed_bg: str,
+    p: dict[str, Any],
+) -> str:
     sel = ", ".join(selector_names)
     hov = ", ".join(f"{s}:hover" for s in selector_names)
     prs = ", ".join(f"{s}:pressed" for s in selector_names)
@@ -99,17 +305,56 @@ def _button_variant(selector_names: list[str], bg: str, border: str, fg: str,
     background-color: {pressed_bg};
 }}
 {dis} {{
-    background-color: {PALETTE['surface']};
-    border-color: {PALETTE['border']};
-    color: {PALETTE['disabled']};
+    background-color: {p['surface']};
+    border-color: {p['border']};
+    color: {p['disabled']};
 }}
 """
 
 
-def build_qss(arrow_down: str | None = None, arrow_up: str | None = None,
-              check_mark: str | None = None) -> str:
-    """Build the application stylesheet. Optional icon paths enable custom arrows."""
-    p = PALETTE
+def _write_icons(theme_name: str = DEFAULT_THEME, arrow_color: str = "#8b95a7") -> tuple[str | None, str | None, str | None]:
+    """Write small SVG icons to a temp dir; return paths (None on failure)."""
+    arrow_down_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+        f'<path d="M1.5 3.5 L5 7 L8.5 3.5" fill="none" stroke="{arrow_color}" stroke-width="1.6" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    arrow_up_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+        f'<path d="M1.5 6.5 L5 3 L8.5 6.5" fill="none" stroke="{arrow_color}" stroke-width="1.6" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    check_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">'
+        '<path d="M3 7.2 L6 10 L11 4" fill="none" stroke="#ffffff" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    try:
+        icon_dir = os.path.join(tempfile.gettempdir(), "voidbox_theme", normalize_theme_name(theme_name))
+        os.makedirs(icon_dir, exist_ok=True)
+        paths = []
+        for name, svg in (("arrow_down.svg", arrow_down_svg), ("arrow_up.svg", arrow_up_svg), ("check.svg", check_svg)):
+            path = os.path.join(icon_dir, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(svg)
+            paths.append(path)
+        return paths[0], paths[1], paths[2]
+    except OSError:
+        return None, None, None
+
+
+def build_qss(
+    arrow_down: str | None = None,
+    arrow_up: str | None = None,
+    check_mark: str | None = None,
+    theme_name: str | None = None,
+) -> str:
+    """Build the application stylesheet for the given (or active) theme."""
+    chosen = normalize_theme_name(theme_name or _ACTIVE_THEME)
+    p = _THEME_SPECS[chosen]["palette"]
+
+    if arrow_down is None and arrow_up is None and check_mark is None:
+        arrow_down, arrow_up, check_mark = _write_icons(chosen, p["muted"])
 
     def url(path: str | None) -> str:
         return f'url("{path.replace(os.sep, "/")}")' if path else "none"
@@ -137,6 +382,10 @@ QCheckBox::indicator:checked, QTreeView::indicator:checked, QTableView::indicato
     image: {url(check_mark)};
 }}
 """
+
+    s_bg, s_bd, s_fg, s_hv, s_pr = p["btn_success"]
+    w_bg, w_bd, w_fg, w_hv, w_pr = p["btn_warning"]
+    d_bg, d_bd, d_fg, d_hv, d_pr = p["btn_danger"]
 
     qss = f"""
 /* ---------- base ---------- */
@@ -168,8 +417,8 @@ QLabel#MutedLabel, QLabel[role="muted"] {{
     color: {p['muted']};
 }}
 QLabel#KillSwitchAlert {{
-    background-color: #3a0c0c;
-    color: #fecaca;
+    background-color: {p['kill_bg']};
+    color: {p['kill_fg']};
     border: 1px solid {p['danger']};
     border-radius: 4px;
     padding: 6px 10px;
@@ -353,6 +602,7 @@ QPushButton:disabled, QToolButton:disabled {{
 QPushButton:checked, QToolButton:checked {{
     background-color: {p['accent_bg']};
     border-color: {p['accent']};
+    color: #ffffff;
 }}
 QPushButton[role="ghost"] {{
     background-color: transparent;
@@ -368,13 +618,13 @@ QPushButton[compact="true"] {{
     border-radius: 5px;
 }}
 {_button_variant(['QPushButton#PrimaryButton', 'QPushButton[role="primary"]'],
-                 p['accent'], p['accent'], '#ffffff', p['accent_hi'], p['accent_lo'])}
+                 p['accent'], p['accent'], '#ffffff', p['accent_hi'], p['accent_lo'], p)}
 {_button_variant(['QPushButton#SuccessButton', 'QPushButton[role="success"]'],
-                 '#14532d', '#22c55e', '#dcfce7', '#166534', '#0f3d22')}
+                 s_bg, s_bd, s_fg, s_hv, s_pr, p)}
 {_button_variant(['QPushButton#WarningButton', 'QPushButton[role="warning"]'],
-                 '#4a3206', '#d97706', '#fef3c7', '#5c3f08', '#3a2805')}
+                 w_bg, w_bd, w_fg, w_hv, w_pr, p)}
 {_button_variant(['QPushButton#DangerButton', 'QPushButton[role="danger"]'],
-                 '#5b1414', '#dc2626', '#fee2e2', '#7f1d1d', '#450a0a')}
+                 d_bg, d_bd, d_fg, d_hv, d_pr, p)}
 
 /* ---------- check / radio ---------- */
 QCheckBox, QRadioButton {{
@@ -453,7 +703,7 @@ QTabBar QToolButton {{
 /* ---------- tables / trees / lists ---------- */
 QTableWidget, QTableView, QTreeWidget, QTreeView, QListWidget, QListView {{
     background-color: {p['surface']};
-    alternate-background-color: #181e29;
+    alternate-background-color: {p['alt_row']};
     color: {p['text']};
     gridline-color: {p['border']};
     border: 1px solid {p['border']};
@@ -545,7 +795,7 @@ QScrollBar::handle:horizontal {{
     margin: 2px;
 }}
 QScrollBar::handle:hover {{
-    background-color: #4a5672;
+    background-color: {p['scroll_hover']};
 }}
 QScrollBar::add-line, QScrollBar::sub-line {{
     width: 0px;
@@ -558,6 +808,7 @@ QScrollBar::add-page, QScrollBar::sub-page {{
 /* ---------- menus / bars ---------- */
 QMenuBar {{
     background-color: {p['surface']};
+    color: {p['text']};
     border-bottom: 1px solid {p['border']};
 }}
 QMenuBar::item {{
@@ -609,52 +860,20 @@ QToolTip {{
     return qss + arrow_rules
 
 
-_ARROW_DOWN_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
-    '<path d="M1.5 3.5 L5 7 L8.5 3.5" fill="none" stroke="#8b95a7" stroke-width="1.6" '
-    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-)
-_ARROW_UP_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
-    '<path d="M1.5 6.5 L5 3 L8.5 6.5" fill="none" stroke="#8b95a7" stroke-width="1.6" '
-    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-)
-_CHECK_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">'
-    '<path d="M3 7.2 L6 10 L11 4" fill="none" stroke="#ffffff" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-)
+DARK_QSS: str = build_qss(theme_name=DEFAULT_THEME)
+_ACTIVE_QSS = DARK_QSS
 
 
-def _write_icons() -> tuple[str | None, str | None, str | None]:
-    """Write small SVG icons to a temp dir; return paths (None on failure)."""
-    try:
-        icon_dir = os.path.join(tempfile.gettempdir(), "voidbox_theme")
-        os.makedirs(icon_dir, exist_ok=True)
-        paths = []
-        for name, svg in (("arrow_down.svg", _ARROW_DOWN_SVG),
-                          ("arrow_up.svg", _ARROW_UP_SVG),
-                          ("check.svg", _CHECK_SVG)):
-            path = os.path.join(icon_dir, name)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(svg)
-            paths.append(path)
-        return paths[0], paths[1], paths[2]
-    except OSError:
-        return None, None, None
+def apply_theme(app, theme_name: str | None = None) -> str:
+    """Apply Fusion style, QPalette, base font, and stylesheet for the selected theme.
 
-
-DARK_QSS: str = build_qss(*_write_icons())
-
-
-def apply_theme(app) -> str:
-    """Apply Fusion style, dark QPalette, base font and the full stylesheet.
-
-    Returns the stylesheet that was applied. Safe to call once after the
-    QApplication is created and before windows are shown.
+    If `theme_name` is None, loads the saved user preference (defaulting to Dark Legacy).
     """
+    global _ACTIVE_QSS
     from PyQt5.QtGui import QColor, QFont, QPalette
     from PyQt5.QtWidgets import QStyleFactory
+
+    chosen = _activate_palette(theme_name if theme_name is not None else load_saved_theme())
 
     style = QStyleFactory.create("Fusion")
     if style is not None:
@@ -665,7 +884,7 @@ def apply_theme(app) -> str:
     pal.setColor(QPalette.Window, QColor(p["bg"]))
     pal.setColor(QPalette.WindowText, QColor(p["text"]))
     pal.setColor(QPalette.Base, QColor(p["surface"]))
-    pal.setColor(QPalette.AlternateBase, QColor("#181e29"))
+    pal.setColor(QPalette.AlternateBase, QColor(p["alt_row"]))
     pal.setColor(QPalette.ToolTipBase, QColor(p["surface_alt"]))
     pal.setColor(QPalette.ToolTipText, QColor(p["text"]))
     pal.setColor(QPalette.Text, QColor(p["text"]))
@@ -685,5 +904,7 @@ def apply_theme(app) -> str:
     font.setStyleStrategy(QFont.PreferAntialias)
     app.setFont(font)
 
-    app.setStyleSheet(DARK_QSS)
-    return DARK_QSS
+    qss = build_qss(theme_name=chosen)
+    _ACTIVE_QSS = qss
+    app.setStyleSheet(qss)
+    return qss

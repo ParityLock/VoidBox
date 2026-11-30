@@ -11,6 +11,7 @@ from PyQt5.QtCore import Qt, QTimer, QUrl
 from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFontMetrics, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QActionGroup,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -59,7 +60,15 @@ from voidbox.core.models import (
     VerdictTransition,
 )
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
-from voidbox.gui.theme import DARK_QSS, SEVERITY_COLORS, VERDICT_COLORS
+from voidbox.gui.theme import (
+    SEVERITY_COLORS,
+    THEME_LABELS,
+    VERDICT_COLORS,
+    apply_theme,
+    get_active_qss,
+    get_active_theme,
+    save_theme_preference,
+)
 from voidbox.gui.widgets import (
     BlacklistDialog,
     RulesReferenceDialog,
@@ -175,7 +184,7 @@ class VoidBoxMainWindow(QMainWindow):
         self.setWindowTitle("VoidBox - Sandboxed Behavioral Analyzer")
         self.resize(1360, 860)
         self.setMinimumSize(1080, 700)
-        self.setStyleSheet(DARK_QSS)
+        self.setStyleSheet(get_active_qss())
         for base_dir in (get_meipass_dir(), get_app_dir()):
             if base_dir is not None:
                 ico = base_dir / "assets" / "voidbox.ico"
@@ -521,6 +530,39 @@ class VoidBoxMainWindow(QMainWindow):
         act_dump = tools_menu.addAction("Dump Memory Now")
         act_dump.setStatusTip(self.btn_dump_memory.toolTip())
         act_dump.triggered.connect(self._on_dump_memory_clicked)
+
+        settings_menu = bar.addMenu("&Settings")
+        themes_menu = settings_menu.addMenu("Themes")
+        self._theme_action_group = QActionGroup(self)
+        self._theme_action_group.setExclusive(True)
+        self._theme_actions: dict[str, Any] = {}
+        active_theme = get_active_theme()
+        for theme_id, label in THEME_LABELS.items():
+            act = themes_menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(theme_id == active_theme)
+            act.setStatusTip(f"Switch UI appearance to {label}")
+            act.triggered.connect(lambda _checked=False, tid=theme_id: self._on_theme_selected(tid))
+            self._theme_action_group.addAction(act)
+            self._theme_actions[theme_id] = act
+
+    def _on_theme_selected(self, theme_id: str) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            qss = apply_theme(app, theme_id)
+        else:
+            qss = get_active_qss()
+        save_theme_preference(theme_id)
+        self.setStyleSheet(qss)
+        self.verdict_banner.refresh_theme()
+        for tid, act in self._theme_actions.items():
+            act.setChecked(tid == get_active_theme())
+        try:
+            self._rebuild_timeline_table()
+        except Exception:
+            pass
+        if self.statusBar() is not None:
+            self.statusBar().showMessage(f"Theme applied: {THEME_LABELS.get(get_active_theme(), theme_id)}", 4000)
 
     def _build_file_target_tab(self) -> QWidget:
         tab = QWidget()

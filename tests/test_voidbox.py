@@ -818,6 +818,47 @@ class VoidBoxTestSuite(unittest.TestCase):
         self.assertIn("c2-node[.]example[.]org", md)
         self.assertIn("capture_lite.pcap", md)
 
+    def test_gui_themes_switch_and_default_dark(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.core.controller import AnalysisController
+        from voidbox.gui.main_window import VoidBoxMainWindow
+        from voidbox.gui.theme import DEFAULT_THEME, PALETTE, apply_theme, get_active_theme
+
+        self.assertEqual(DEFAULT_THEME, "dark")
+
+        app = QApplication.instance() or QApplication([])
+        apply_theme(app, "dark")
+        self.assertEqual(get_active_theme(), "dark")
+        self.assertEqual(PALETTE["bg"], "#0e1117")
+
+        ctrl = AnalysisController()
+        win = VoidBoxMainWindow(ctrl)
+        try:
+            self.assertEqual(set(win._theme_actions.keys()), {"dark", "full_dark", "light"})
+            self.assertTrue(win._theme_actions["dark"].isChecked())
+
+            win._on_theme_selected("full_dark")
+            self.assertEqual(get_active_theme(), "full_dark")
+            self.assertEqual(PALETTE["bg"], "#000000")
+            self.assertIn("#000000", win.styleSheet())
+            self.assertTrue(win._theme_actions["full_dark"].isChecked())
+
+            win._on_theme_selected("light")
+            self.assertEqual(get_active_theme(), "light")
+            self.assertEqual(PALETTE["bg"], "#f3f5f8")
+            self.assertIn("#ffffff", win.styleSheet())
+            self.assertTrue(win._theme_actions["light"].isChecked())
+
+            # Restore default Dark Legacy theme
+            win._on_theme_selected("dark")
+            self.assertEqual(get_active_theme(), "dark")
+            self.assertEqual(PALETTE["bg"], "#0e1117")
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

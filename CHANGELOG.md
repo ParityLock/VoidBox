@@ -2,6 +2,11 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.2.1] - 2026-12-01
+
+### Added
+- **Multi-Theme Support (`Settings -> Themes`)**: Added live theme switching with persistent user preference (`%LOCALAPPDATA%\VoidBox\ui_settings.json`) across **Dark (Legacy)** (default), **Full Dark (OLED `#000000`)**, and **Light** themes, including dynamic verdict banners, severity row colors, badges, and SVG control icons.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added
