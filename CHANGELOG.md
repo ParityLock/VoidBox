@@ -2,6 +2,14 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.4.1] - 2026-12-02
+
+### Added & Improved
+- **Real-Time Incremental `Behavior Map` & `Reset Zoom`**: Live-appends new nodes and edges every second during active sessions without resetting zoom/pan or moved node positions, plus a **`Reset Zoom`** button in both the GUI tab and `behavior_graph.html`.
+- **Honest DNS Attribution & Allowlist Filtering in Graph**: Filters `rules/allowlist.json` domains/files out of the behavior graph and groups unattributed global Windows DNS cache entries (`pid=None`) under a dedicated **`OS DNS Cache`** node instead of falsely attaching host background DNS to target processes.
+- **Post-Scan `Open Logs` Soft Highlight**: Gently highlights the `Open Logs` button after a session finishes and clears the highlight once opened or when a new run starts.
+- **Toggleable VirusTotal Quick Buttons & `Settings -> Panels / Tabs`**: Added `VT API Scan` and `VT Web` buttons to Quick Actions (toggleable via `Settings -> Show VirusTotal Quick Buttons`) plus Roblox Studio-style `Settings -> Panels / Tabs` checkboxes to hide/show individual telemetry tabs.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added

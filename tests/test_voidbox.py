@@ -1068,7 +1068,11 @@ class VoidBoxTestSuite(unittest.TestCase):
                     blocked=True,
                 )
             ],
-            dns_queries=[DnsQueryInfo(domain="c2.evil.invalid", record_type="A", resolved_ips=["198.51.100.99"], pid=2002)],
+            dns_queries=[
+                DnsQueryInfo(domain="c2.evil.invalid", record_type="A", resolved_ips=["198.51.100.99"], pid=2002),
+                DnsQueryInfo(domain="download.windowsupdate.com", record_type="A", resolved_ips=["1.2.3.4"], pid=None),
+                DnsQueryInfo(domain="bg-host.example.org", record_type="A", resolved_ips=["198.51.100.55"], pid=None),
+            ],
             tls_sni_records=[{"sni": "tls-c2.evil.invalid", "remote_ip": "198.51.100.99", "remote_port": 443, "protocol": "TLS"}],
             yara_matches=[{"rule_name": "VoidBox_PowerShell_DownloadCradle", "source_type": "file", "severity": "HIGH", "mitre_id": "T1059.001", "target": r"C:\Temp\stage2.ps1"}],
             kill_switch=KillSwitchRecord(triggered=True, elapsed_ms=320.0, reason="DisableTaskMgr tampered", offending_pid=2002, action_taken="FREEZE_DUMP_AND_KILL"),
@@ -1089,7 +1093,11 @@ class VoidBoxTestSuite(unittest.TestCase):
 
         graph = build_behavior_graph(summary)
         kinds = {n["kind"] for n in graph["nodes"]}
+        node_ids = {n["id"] for n in graph["nodes"]}
+        labels_all = " ".join(n["full_label"] for n in graph["nodes"])
         self.assertTrue({"target", "process", "file", "network", "dns", "yara", "killswitch"}.issubset(kinds))
+        self.assertIn("os_dns", node_ids)
+        self.assertNotIn("windowsupdate", labels_all)
         self.assertGreaterEqual(len(graph["edges"]), 6)
         self.assertIn("T1059.001", graph["mitre_ids"])
 
@@ -1106,6 +1114,19 @@ class VoidBoxTestSuite(unittest.TestCase):
         try:
             widget.load_graph(graph)
             self.assertEqual(len(widget._node_items), len(graph["nodes"]))
+            widget.view.scale(1.5, 1.5)
+            scale_before = widget.view.transform().m11()
+            # Live update adds a new node without resetting zoom
+            updated = dict(graph)
+            updated["nodes"] = list(graph["nodes"]) + [
+                {"id": "file:99", "kind": "file", "label": "late_drop.dll", "full_label": "late_drop.dll", "subtitle": "CREATED", "severity": "HIGH", "mitre": "", "layer": 3, "x": 900.0, "y": 400.0, "details": {}}
+            ]
+            updated["edges"] = list(graph["edges"]) + [{"source": "proc:2002", "target": "file:99", "label": "drops", "severity": "HIGH"}]
+            widget.update_graph_live(updated)
+            self.assertAlmostEqual(widget.view.transform().m11(), scale_before, places=3)
+            self.assertIn("file:99", widget._node_items)
+            widget.reset_zoom()
+            self.assertAlmostEqual(widget.view.transform().m11(), 1.0, places=3)
         finally:
             widget.close()
             app.processEvents()

@@ -206,6 +206,8 @@ class BehaviorMapWidget(QWidget):
         self._on_open_html = on_open_html_requested
         self._graph_data: Optional[dict[str, Any]] = None
         self._node_items: dict[str, _GraphNodeItem] = {}
+        self._edge_keys: set[tuple[str, str, str]] = set()
+        self._loaded_session_id: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -228,6 +230,12 @@ class BehaviorMapWidget(QWidget):
         self.btn_fit.setProperty("compact", True)
         self.btn_fit.clicked.connect(self.fit_view)
         bar.addWidget(self.btn_fit)
+
+        self.btn_reset_zoom = QPushButton("Reset Zoom")
+        self.btn_reset_zoom.setProperty("compact", True)
+        self.btn_reset_zoom.setToolTip("Reset canvas zoom back to 100%")
+        self.btn_reset_zoom.clicked.connect(self.reset_zoom)
+        bar.addWidget(self.btn_reset_zoom)
 
         self.btn_reset = QPushButton("Reset Layout")
         self.btn_reset.setProperty("compact", True)
@@ -288,8 +296,10 @@ class BehaviorMapWidget(QWidget):
 
     def load_graph(self, graph_data: dict[str, Any]) -> None:
         self._graph_data = graph_data
+        self._loaded_session_id = str(graph_data.get("session_id") or "")
         self.scene.clear()
         self._node_items.clear()
+        self._edge_keys.clear()
 
         nodes = graph_data.get("nodes") or []
         edges = graph_data.get("edges") or []
@@ -301,10 +311,12 @@ class BehaviorMapWidget(QWidget):
             self._node_items[str(nd["id"])] = item
 
         for ed in edges:
-            src = self._node_items.get(str(ed.get("source")))
-            dst = self._node_items.get(str(ed.get("target")))
-            if src is not None and dst is not None:
-                e_item = _GraphEdgeItem(src, dst, str(ed.get("label", "")), str(ed.get("severity", "INFO")))
+            ekey = (str(ed.get("source")), str(ed.get("target")), str(ed.get("label", "")))
+            src = self._node_items.get(ekey[0])
+            dst = self._node_items.get(ekey[1])
+            if src is not None and dst is not None and ekey not in self._edge_keys:
+                self._edge_keys.add(ekey)
+                e_item = _GraphEdgeItem(src, dst, ekey[2], str(ed.get("severity", "INFO")))
                 self.scene.addItem(e_item)
 
         self._apply_search_filter(self.search_edit.text())
@@ -319,6 +331,56 @@ class BehaviorMapWidget(QWidget):
                 f"Reason  : {graph_data.get('verdict_reason', '')}\n\n"
                 "Click any node card on the map to inspect its full telemetry."
             )
+
+    def update_graph_live(self, graph_data: dict[str, Any]) -> None:
+        """Incrementally append new nodes/edges in real time without resetting zoom or moved nodes."""
+        sid = str(graph_data.get("session_id") or "")
+        if not self._node_items or (sid and sid != self._loaded_session_id):
+            self.load_graph(graph_data)
+            return
+
+        self._graph_data = graph_data
+        nodes = graph_data.get("nodes") or []
+        edges = graph_data.get("edges") or []
+        changed = False
+
+        for nd in nodes:
+            nid = str(nd["id"])
+            existing = self._node_items.get(nid)
+            if existing is None:
+                item = _GraphNodeItem(nd, on_select=self._on_node_selected)
+                self.scene.addItem(item)
+                self._node_items[nid] = item
+                changed = True
+            else:
+                # Refresh label/subtitle/severity in place while keeping the user's node position
+                if (
+                    existing.node_data.get("subtitle") != nd.get("subtitle")
+                    or existing.node_data.get("severity") != nd.get("severity")
+                    or existing.node_data.get("mitre") != nd.get("mitre")
+                ):
+                    existing.node_data = nd
+                    existing.update()
+                    changed = True
+
+        for ed in edges:
+            ekey = (str(ed.get("source")), str(ed.get("target")), str(ed.get("label", "")))
+            if ekey in self._edge_keys:
+                continue
+            src = self._node_items.get(ekey[0])
+            dst = self._node_items.get(ekey[1])
+            if src is not None and dst is not None:
+                self._edge_keys.add(ekey)
+                e_item = _GraphEdgeItem(src, dst, ekey[2], str(ed.get("severity", "INFO")))
+                self.scene.addItem(e_item)
+                changed = True
+
+        if changed:
+            self.stats_label.setText(f"{len(self._node_items)} nodes | {len(self._edge_keys)} edges")
+            self._apply_search_filter(self.search_edit.text())
+
+    def reset_zoom(self) -> None:
+        self.view.resetTransform()
 
     def _on_node_selected(self, node_data: dict[str, Any]) -> None:
         lines = [

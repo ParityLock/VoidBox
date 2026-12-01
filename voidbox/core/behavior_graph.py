@@ -14,6 +14,7 @@ import json
 import os
 from typing import Any
 
+from voidbox.core.allowlist import load_baseline_allowlist
 from voidbox.core.models import EventCategory, SessionSummary, VerdictStatus
 
 _SEVERITY_RANK = {
@@ -221,6 +222,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         return "root"
 
     # 3. Filesystem Artifacts (prioritize dropped executables & high severity, cap 24)
+    allowlist = load_baseline_allowlist()
     file_events = [e for e in summary.events if e.category == EventCategory.FILE]
     file_events.sort(
         key=lambda e: (
@@ -236,7 +238,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         if file_count >= 24:
             break
         fpath = str((ev.details or {}).get("path") or ev.target or "").strip()
-        if not fpath:
+        if not fpath or allowlist.is_ignored_file(fpath):
             continue
         norm = fpath.lower()
         if norm in seen_files:
@@ -355,7 +357,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         rip = str(rec.get("remote_ip") or "").strip()
         rport = rec.get("remote_port", "")
         proto = str(rec.get("protocol") or "TLS")
-        if not sni:
+        if not sni or allowlist.is_ignored_domain(sni):
             continue
         key = f"sni:{sni.lower()}:{rport}"
         if key in seen_net:
@@ -382,18 +384,19 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         )
         add_edge(_owner_node(None), nid, f"{proto} SNI", severity="MEDIUM")
 
-    # 6. DNS Queries (cap 16)
+    # 6. DNS Queries (cap 16, filtered by allowlist; unattributed OS cache grouped honestly)
     seen_dns: set[str] = set()
     dns_count = 0
     for dq in summary.dns_queries[:16]:
         dom = (dq.domain or "").strip().lower()
-        if not dom or dom in seen_dns:
+        if not dom or dom in seen_dns or allowlist.is_ignored_domain(dom):
             continue
         seen_dns.add(dom)
         dns_count += 1
         nid = f"dns:{dns_count}"
         def_dom = _defang_domain(dom)
         ips = [_defang_ip(ip) for ip in dq.resolved_ips[:4]]
+        is_unattributed = dq.pid is None
         add_node(
             nid,
             kind="dns",
@@ -401,9 +404,31 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             subtitle=f"DNS {dq.record_type or 'A'} -> {', '.join(ips) or 'unresolved'}",
             severity="LOW",
             layer=artifact_layer,
-            details={"domain": def_dom, "record_type": dq.record_type, "resolved_ips": ips, "pid": dq.pid},
+            details={
+                "domain": def_dom,
+                "record_type": dq.record_type,
+                "resolved_ips": ips,
+                "pid": dq.pid,
+                "attribution": "global Windows DNS cache (no PID)" if is_unattributed else f"PID {dq.pid}",
+            },
         )
-        add_edge(_owner_node(dq.pid), nid, "DNS query", severity="LOW")
+        if is_unattributed:
+            if "os_dns" not in node_ids:
+                add_node(
+                    "os_dns",
+                    kind="dns",
+                    label="OS DNS Cache",
+                    subtitle="System-wide (no PID attribution)",
+                    severity="INFO",
+                    layer=max_proc_layer,
+                    details={
+                        "note": "Windows DnsGetCacheDataTable reports global OS DNS entries without PID attribution. On a live [HOST] PC, background apps may appear here; run inside Windows Sandbox for clean isolation."
+                    },
+                )
+                add_edge("root", "os_dns", "OS cache", severity="INFO")
+            add_edge("os_dns", nid, "DNS cache", severity="LOW")
+        else:
+            add_edge(_owner_node(dq.pid), nid, "DNS query", severity="LOW")
 
     # 7. Clipboard / Evasion Highlights (cap 10)
     clip_count = 0
@@ -622,6 +647,7 @@ aside#inspector {{
     <div class="spacer"></div>
     <input id="search-input" type="search" placeholder="Search node, PID, domain, rule..." />
     <button id="btn-fit">Fit View</button>
+    <button id="btn-reset-zoom">Reset Zoom</button>
     <button id="btn-reset">Reset Layout</button>
     <button id="btn-theme">Theme: Dark</button>
   </header>
@@ -953,6 +979,7 @@ wrap.addEventListener("wheel", ev => {{
 
 document.getElementById("search-input").addEventListener("input", ev => {{ state.search = ev.target.value.trim(); render(); }});
 document.getElementById("btn-fit").onclick = fitView;
+document.getElementById("btn-reset-zoom").onclick = () => {{ state.scale = 1; applyTransform(); }};
 document.getElementById("btn-reset").onclick = () => {{ resetPositions(); render(); fitView(); }};
 document.getElementById("btn-theme").onclick = ev => {{
   state.themeIdx = (state.themeIdx + 1) % THEMES.length;

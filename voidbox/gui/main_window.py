@@ -206,6 +206,9 @@ class VoidBoxMainWindow(QMainWindow):
         self._last_diff_sig: Any = None
         self._manual_dumps_cache: list[MemoryDumpResult] = []
         self._latest_processes: list[ProcessInfo] = []
+        self._was_running_poll: bool = False
+        self._map_poll_ticks: int = 0
+        self._vt_windows: list[Any] = []
 
         self._build_ui()
         self._connect_signals()
@@ -345,7 +348,7 @@ class VoidBoxMainWindow(QMainWindow):
         self.main_splitter.addWidget(results)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([310, 550])
+        self.main_splitter.setSizes([315, 545])
         main_layout.addWidget(self.main_splitter, 1)
 
         self._build_menu_bar()
@@ -498,17 +501,36 @@ class VoidBoxMainWindow(QMainWindow):
             "Rules", "Browse heuristic detection rules with examples and MITRE ATT&CK IDs"
         )
         self.btn_copy_ai_prompt = self._make_button(
-            "Copy AI Prompt",
+            "Copy AI",
             "Copy a compact, clipboard-safe AI triage summary with MITRE ATT&CK IDs and defanged IOCs",
         )
+        self.btn_copy_ai_prompt.setProperty("compact", True)
+        self.btn_vt_scan = self._make_button(
+            "VT Scan",
+            "Check or auto-upload the selected target file using the built-in VirusTotal mini-widget",
+        )
+        self.btn_vt_scan.setProperty("compact", True)
+        self.btn_vt_web = self._make_button(
+            "VT Web",
+            "Open the clean VirusTotal upload page in an independent mini browser window",
+        )
+        self.btn_vt_web.setProperty("compact", True)
         for i, btn in enumerate((self.btn_save_report, self.btn_open_logs, self.btn_blacklist, self.btn_rules)):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
             grid.addWidget(btn, i // 2, i % 2)
-        self.btn_copy_ai_prompt.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        grid.addWidget(self.btn_copy_ai_prompt, 2, 0, 1, 2)
+        bottom_row = QHBoxLayout()
+        bottom_row.setContentsMargins(0, 0, 0, 0)
+        bottom_row.setSpacing(6)
+        for btn in (self.btn_copy_ai_prompt, self.btn_vt_scan, self.btn_vt_web):
+            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            bottom_row.addWidget(btn, 1)
+        grid.addLayout(bottom_row, 2, 0, 1, 2)
         grid.setRowMinimumHeight(0, 34)
         grid.setRowMinimumHeight(1, 34)
         grid.setRowMinimumHeight(2, 34)
+        show_vt = self._load_show_vt_buttons()
+        self.btn_vt_scan.setVisible(show_vt)
+        self.btn_vt_web.setVisible(show_vt)
         return group
 
     def _build_menu_bar(self) -> None:
@@ -554,9 +576,85 @@ class VoidBoxMainWindow(QMainWindow):
             self._theme_action_group.addAction(act)
             self._theme_actions[theme_id] = act
         settings_menu.addSeparator()
+        panels_menu = settings_menu.addMenu("Panels / Tabs")
+        self._tab_toggle_actions: list[Any] = []
+        for t_idx in range(self.telemetry_tabs.count()):
+            tab_title = self.telemetry_tabs.tabText(t_idx).replace("&&", "&")
+            act_tab = panels_menu.addAction(tab_title)
+            act_tab.setCheckable(True)
+            act_tab.setChecked(True)
+            if t_idx == 0:
+                act_tab.setEnabled(False)
+                act_tab.setStatusTip("Primary Timeline & Verdict tab stays pinned")
+            else:
+                act_tab.setStatusTip(f"Show or hide the {tab_title} tab")
+                act_tab.toggled.connect(lambda checked, idx=t_idx: self._on_toggle_tab_visible(idx, checked))
+            self._tab_toggle_actions.append(act_tab)
+
+        self.act_show_vt_buttons = settings_menu.addAction("Show VirusTotal Quick Buttons")
+        self.act_show_vt_buttons.setCheckable(True)
+        self.act_show_vt_buttons.setChecked(self._load_show_vt_buttons())
+        self.act_show_vt_buttons.setStatusTip("Show or hide VT API Scan and VT Web buttons in Quick Actions")
+        self.act_show_vt_buttons.toggled.connect(self._on_toggle_vt_buttons)
+
+        settings_menu.addSeparator()
         act_ctx = settings_menu.addAction("Explorer Context Menu...")
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
         act_ctx.triggered.connect(self._on_context_menu_setup_clicked)
+
+    @staticmethod
+    def _load_show_vt_buttons() -> bool:
+        try:
+            from voidbox.gui.vt_widget import _load_ui_settings
+
+            return bool(_load_ui_settings().get("show_vt_quick_buttons", True))
+        except Exception:
+            return True
+
+    def _on_toggle_vt_buttons(self, visible: bool) -> None:
+        self.btn_vt_scan.setVisible(bool(visible))
+        self.btn_vt_web.setVisible(bool(visible))
+        try:
+            from voidbox.gui.vt_widget import _save_ui_settings
+
+            _save_ui_settings({"show_vt_quick_buttons": bool(visible)})
+        except Exception:
+            pass
+
+    def _on_toggle_tab_visible(self, tab_index: int, visible: bool) -> None:
+        if hasattr(self.telemetry_tabs, "setTabVisible"):
+            self.telemetry_tabs.setTabVisible(tab_index, bool(visible))
+
+    def _set_open_logs_highlight(self, highlighted: bool) -> None:
+        if highlighted:
+            self.btn_open_logs.setStyleSheet(
+                "QPushButton { border: 1px solid #38bdf8; background-color: rgba(56, 189, 248, 0.16); }"
+                "QPushButton:hover { border: 1px solid #7dd3fc; background-color: rgba(56, 189, 248, 0.26); }"
+            )
+        else:
+            self.btn_open_logs.setStyleSheet("")
+
+    def _on_vt_scan_clicked(self) -> None:
+        from voidbox.gui.vt_widget import VirusTotalMiniWindow
+
+        raw = self.file_path_edit.text().strip()
+        p = Path(raw) if raw else None
+        if p is None or not p.is_file():
+            QMessageBox.information(
+                self,
+                "Select Target File",
+                "Choose an existing file in Target & Launch first to scan it with VirusTotal.",
+            )
+            return
+        win = VirusTotalMiniWindow(p)
+        win.show()
+        self._vt_windows = [w for w in self._vt_windows if w.isVisible()]
+        self._vt_windows.append(win)
+
+    def _on_vt_web_clicked(self) -> None:
+        from voidbox.gui.vt_widget import open_url_in_mini_browser
+
+        open_url_in_mini_browser("https://www.virustotal.com/gui/home/upload")
 
     def _on_context_menu_setup_clicked(self) -> None:
         from voidbox.gui.context_menu_setup import ContextMenuSetupDialog
@@ -586,14 +684,17 @@ class VoidBoxMainWindow(QMainWindow):
 
     def _on_telemetry_tab_changed(self, index: int) -> None:
         if hasattr(self, "behavior_map") and self.telemetry_tabs.widget(index) is self.behavior_map:
-            self._refresh_behavior_map()
+            self._refresh_behavior_map(live=True)
 
-    def _refresh_behavior_map(self) -> None:
+    def _refresh_behavior_map(self, live: bool = False) -> None:
         if not hasattr(self.controller, "get_behavior_graph_data"):
             return
         data = self.controller.get_behavior_graph_data()
         if data is not None:
-            self.behavior_map.load_graph(data)
+            if live:
+                self.behavior_map.update_graph_live(data)
+            else:
+                self.behavior_map.load_graph(data)
 
     def _on_open_html_graph_clicked(self) -> None:
         if not hasattr(self.controller, "ensure_behavior_graph_html"):
@@ -1035,6 +1136,8 @@ class VoidBoxMainWindow(QMainWindow):
         self.btn_rules.clicked.connect(self._on_rules_clicked)
         self.btn_blacklist.clicked.connect(self._on_blacklist_clicked)
         self.btn_copy_ai_prompt.clicked.connect(self._on_copy_ai_prompt_clicked)
+        self.btn_vt_scan.clicked.connect(self._on_vt_scan_clicked)
+        self.btn_vt_web.clicked.connect(self._on_vt_web_clicked)
 
         self.timeline_category_combo.currentIndexChanged.connect(self._rebuild_timeline_table)
         self.timeline_search_edit.textChanged.connect(self._rebuild_timeline_table)
@@ -1258,6 +1361,7 @@ class VoidBoxMainWindow(QMainWindow):
             self.statusBar().showMessage("No active or completed session data available to export yet.")
 
     def _on_open_logs_clicked(self) -> None:
+        self._set_open_logs_highlight(False)
         dirs: list[str] = []
         try:
             dirs = list(self.controller.get_report_dirs() or [])
@@ -1423,6 +1527,19 @@ class VoidBoxMainWindow(QMainWindow):
         frozen = bool(snapshot.get("frozen", False))
         remaining_s = snapshot.get("remaining_s", None)
         self._update_control_buttons(running=running, frozen=frozen, has_timeout=(remaining_s is not None))
+
+        if running and not self._was_running_poll:
+            self._set_open_logs_highlight(False)
+            self._map_poll_ticks = 0
+        elif not running and self._was_running_poll:
+            self._set_open_logs_highlight(True)
+            self._refresh_behavior_map(live=True)
+        self._was_running_poll = running
+
+        if running:
+            self._map_poll_ticks += 1
+            if self._map_poll_ticks % 10 == 0 and self.telemetry_tabs.currentWidget() is self.behavior_map:
+                self._refresh_behavior_map(live=True)
 
         verdict = _coerce_verdict(snapshot.get("verdict", VerdictStatus.IDLE))
         score = int(snapshot.get("score", 0) or 0)
