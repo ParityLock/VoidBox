@@ -5,7 +5,7 @@
 <h1 align="center">VoidBox</h1>
 
 <p align="center">
-  <strong>Lightweight user-mode dynamic behavioral analyzer built natively for Windows Sandbox.</strong>
+  <strong>Open-source local malware analysis sandbox for Windows Sandbox -- Any.Run-inspired behavioral analyzer, YARA scanner, TLS SNI / PCAP-Lite monitor, and VirusTotal right-click checker.</strong>
 </p>
 
 <p align="center">
@@ -18,13 +18,20 @@
 
 ---
 
-**VoidBox** is an open-source, user-mode behavioral triage harness built around **Windows Sandbox** and native Win32 APIs (`ctypes` + `winreg`, zero kernel drivers, only `PyQt5` and `psutil` as external dependencies).
+**VoidBox** is an open-source, user-mode **dynamic malware analysis** and **behavioral triage sandbox** built natively for **Windows Sandbox** (a lightweight local alternative to cloud sandboxes like Any.Run or heavy CAPEv2 VMs). Written in pure Python `ctypes` + `winreg` (zero kernel drivers, only `PyQt5` and `psutil` as external dependencies), it monitors suspicious `.exe`, `.ps1`, `.bat`, `.vbs`, `.js`, and **Win+R ClickFix** payloads from `t = 0 ms`.
 
-It arms all telemetry monitors and Windows Firewall blocks *before* target execution begins (`CreateProcessW(CREATE_SUSPENDED)` + Win32 Job Object I/O Completion Port), evaluates behavior live against MITRE ATT&CK-mapped heuristics and YARA rules, protects itself and Task Manager against tampering, and mirrors locked `events.jsonl`, `report.json`, `AI_Analysis_Report.md`, and `capture_lite.pcap` artifacts back to the host via `C:\SandboxShare\Reports`.
+It arms all Win32 monitors and Windows Firewall blocks *before* target execution begins (`CreateProcessW(CREATE_SUSPENDED)` + Win32 Job Object IOCP), detects ransomware file bursts, crypto-clipper clipboard hijacking, registry persistence, and C2 network activity, scores behavior against **MITRE ATT&CK** heuristics and **YARA** rules, protects itself and Task Manager via an active Kill-Switch, and mirrors locked `events.jsonl`, `report.json`, Markdown triage reports, and Wireshark-compatible `capture_lite.pcap` back to the host via `C:\SandboxShare\Reports`.
 
 <p align="center">
-  <img src="assets/screenshots/main_window.png" alt="VoidBox GUI Screenshot" width="100%" />
+  <img src="assets/screenshots/main_window.png" alt="VoidBox Windows Sandbox Malware Analyzer GUI" width="100%" />
 </p>
+
+## Typical Use Cases
+
+- **Local Malware Triage without Cloud Uploads:** Detonate untrusted executables and scripts inside disposable Windows Sandbox without sending private files to public cloud sandboxes.
+- **Win+R / ClickFix & PowerShell Deobfuscation:** Decode obfuscated caret/backtick/Base64 commands and inspect LOLBin execution chains (`mshta`, `powershell`, `certutil`) safely.
+- **C2, YARA & Crypto-Clipper Detection:** Capture plaintext TLS ClientHello SNI hostnames, DNS queries, `capture_lite.pcap`, YARA signature matches, and clipboard cryptocurrency wallet swaps.
+- **Instant Right-Click VirusTotal Checking:** Check or auto-upload up to 15 files directly from Windows Explorer with a compact detection ring, 10-minute cache, and per-engine AV breakdown.
 
 ## Technical Specification
 

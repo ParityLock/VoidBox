@@ -11,11 +11,19 @@ license = { file = "LICENSE" }
 requires-python = ">=3.10"
 keywords = [
     "malware-analysis",
+    "malware-sandbox",
     "windows-sandbox",
     "behavioral-analysis",
+    "dynamic-analysis",
+    "yara",
+    "virustotal",
+    "pcap",
+    "clickfix",
+    "mitre-attack",
     "infosec",
     "dfir",
     "blue-team",
+    "threat-hunting",
     "telemetry",
 ]
 classifiers = [
