@@ -2,6 +2,13 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.3.1] - 2026-12-01
+
+### Improved
+- **VirusTotal Context-Menu Mini-Widget (`voidbox/gui/vt_widget.py`)**: Automatically uploads unknown files (<= 32 MB) via VirusTotal API v3 and polls live until completion when an API key is configured, or immediately opens VirusTotal in a mini browser window when no API key is set.
+- **Context Menu Installer (`install_vt_context_menu.bat`)**: Added clear Windows 11 `Shift + Right-Click` usage instructions directly in the installer console output.
+- **Cleaner Roadmap (`README.md`)**: Simplified upcoming `v1.4` and `v1.5` roadmap milestones to clear, user-facing goals.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

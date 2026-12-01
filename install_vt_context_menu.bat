@@ -30,7 +30,16 @@ pause
 exit /b 1
 
 :done
+echo.
 echo [OK] Added "Check in VirusTotal (VoidBox)" to Windows file context menu (files only, up to 5 at once).
-echo      Run uninstall_vt_context_menu.bat anytime to remove it cleanly.
+echo.
+echo HOW TO USE:
+echo   - On Windows 11: hold SHIFT + Right-Click on any file (or click "Show more options")
+echo     and choose "Check in VirusTotal (VoidBox)".
+echo   - On Windows 10: simply Right-Click on any file.
+echo   - Tip: click "API Key" inside the mini-window once to enable automatic file upload
+echo     and live detection ring scores directly inside the widget.
+echo.
+echo Run uninstall_vt_context_menu.bat anytime to remove it cleanly.
 pause
 endlocal

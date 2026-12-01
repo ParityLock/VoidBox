@@ -63,7 +63,7 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 - **Filesystem PID attribution:** `ReadDirectoryChangesW` does not provide originating PIDs on Windows. Always run untrusted samples inside a clean **Windows Sandbox** (`[SANDBOX]` badge) rather than a busy `[HOST]` OS; tune host/OS noise in [`rules/allowlist.json`](rules/allowlist.json).
 - **Raw socket capture scope:** `SIO_RCVALL` requires elevation and captures IPv4 TCP traffic only (no IPv6 / QUIC / encrypted TLS payload decryption -- only plaintext ClientHello SNI and cleartext HTTP `Host:` headers).
 - **Windows Sandbox fingerprinting:** Windows Sandbox defaults to username `WDAGUtilityAccount` and virtualized graphics. `run_in_sandbox.bat` seeds realistic decoy documents inside Sandbox to deter naive empty-desktop checks, but advanced anti-VM samples may still detect the hypervisor.
-- **ETW Kernel providers:** Current telemetry uses Job Object IOCP (which catches short-lived child processes reliably) plus `wevtutil` tailing for PowerShell 4104 / Sysmon / Defender. Native real-time ETW (`Microsoft-Windows-Kernel-Process` / `Kernel-File`) is planned for `v1.4`.
+- **ETW Kernel providers:** Current telemetry uses Job Object IOCP (which catches short-lived child processes reliably) plus `wevtutil` tailing for PowerShell 4104 / Sysmon / Defender rather than a custom kernel ETW consumer.
 
 ## Quick Start
 
@@ -84,7 +84,7 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 | :--- | :--- | :--- |
 | **`setup_and_launch_sandbox.bat`** | **Host PC (run this)** | Verifies Windows Sandbox, creates `C:\SandboxShare\Samples` & `Reports`, generates `Sandbox_Runner.wsb`, and launches the VM. |
 | **`run_in_sandbox.bat`** | **Inside Sandbox (auto)** | Executed automatically via `.wsb` inside the VM to seed decoy files, unblock `VoidBox.exe`, and start it elevated. Do not run manually on host. |
-| **`install_vt_context_menu.bat`** | **Host PC (optional)** | Adds `"Check in VirusTotal (VoidBox)"` to the Windows Explorer right-click menu for files only (up to 5 files at once, zero file uploads). |
+| **`install_vt_context_menu.bat`** | **Host PC (optional)** | Adds `"Check in VirusTotal (VoidBox)"` to Explorer right-click menu (on Windows 11: hold `Shift + Right-Click`). Supports up to 5 files, auto-uploads new files via optional free VT API key, or opens VT immediately in a mini window. |
 | **`uninstall_vt_context_menu.bat`** | **Host PC (optional)** | Cleanly removes the `HKCU\Software\Classes\*\shell\VoidBoxVT` context menu key. |
 | **`VoidBox.exe`** | **Inside Sandbox / `--vt-check`** | Standalone PyInstaller binary (no Python installation required). |
 
@@ -151,11 +151,9 @@ VoidBox is built strictly for **defensive security research, malware triage, and
 - [x] **MITRE ATT&CK Mapping, External JSON/YAML Rules & Defanged IOCs** *(v1.1.0)*
 - [x] **YARA Rule Scanning & Driverless PCAP-Lite / TLS SNI Capture** *(v1.2.0)*
 - [x] **Multi-Theme UI (`Dark Legacy` / `Full Dark OLED` / `Light`)** *(v1.2.1)*
-- [x] **Clipboard Clipper/ClickFix Monitor, External `allowlist.json`, Sandbox Decoys, Context-Menu VirusTotal Mini-Widget & Sigstore Build Provenance** *(v1.3.0)*
-- [ ] **Native Real-Time ETW Subscription** (`Microsoft-Windows-Kernel-Process` / `Kernel-File`) + **Scheduled Tasks & WMI Persistence Monitor** *(v1.4)*
-- [ ] **Deep PE Static Inspector** (section entropy, suspicious imports, packer detection) + **Dropped Files Quarantine** *(v1.4)*
-- [ ] **Interactive Attack Mind Map (Any.Run-style Graph in GUI + Offline `behavior_graph.html`)** *(v1.5)*
-- [ ] **MITRE ATT&CK Heatmap & Navigator JSON Export** *(v1.5)*
+- [x] **Clipboard Hijack Detector, External `allowlist.json`, Sandbox Decoys, Right-Click VirusTotal Checker & Sigstore Provenance** *(v1.3.0)*
+- [ ] **Dropped Files Quarantine & Cleaner GUI Tab for YARA / Network Hits** *(v1.4)*
+- [ ] **Interactive Behavior Map** -- visual mind-map of everything the sample spawned, created, edited, and contacted (Any.Run-style) *(v1.5)*
 
 ## License
 

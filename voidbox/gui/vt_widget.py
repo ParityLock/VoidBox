@@ -16,9 +16,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Optional
 import urllib.error
 import urllib.request
+import uuid
 import webbrowser
 
 from PyQt5.QtCore import Qt, QRectF, pyqtSignal
@@ -140,6 +142,104 @@ def fetch_virustotal_summary(sha256: str, api_key: str, timeout: float = 8.0) ->
         return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "message": f"HTTP {exc.code}"}
     except Exception as exc:
         return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "message": str(exc)[:60]}
+
+
+def upload_file_to_virustotal(file_path: Path, api_key: str, timeout: float = 30.0) -> dict[str, Any]:
+    """Upload a file (<= 32 MB) to VirusTotal API v3 and return analysis_id."""
+    max_direct_bytes = 32 * 1024 * 1024
+    try:
+        size = file_path.stat().st_size
+        if size > max_direct_bytes:
+            return {"status": "error", "message": "File > 32 MB (upload via browser)"}
+        file_bytes = file_path.read_bytes()
+    except Exception as exc:
+        return {"status": "error", "message": f"Read error: {str(exc)[:40]}"}
+
+    boundary = f"----VoidBoxVT{uuid.uuid4().hex}"
+    safe_name = file_path.name.replace('"', "_")
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://www.virustotal.com/api/v3/files",
+        data=body,
+        headers={
+            "x-apikey": api_key.strip(),
+            "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "VoidBox-HashCheck/1.3",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        analysis_id = str(payload.get("data", {}).get("id", "")).strip()
+        if not analysis_id:
+            return {"status": "error", "message": "Upload failed (no analysis ID)"}
+        return {"status": "queued", "analysis_id": analysis_id}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"status": "unauthorized", "message": "Invalid API key"}
+        if exc.code == 429:
+            return {"status": "rate_limited", "message": "API quota limit"}
+        return {"status": "error", "message": f"Upload HTTP {exc.code}"}
+    except Exception as exc:
+        return {"status": "error", "message": f"Upload error: {str(exc)[:40]}"}
+
+
+def poll_virustotal_analysis(
+    analysis_id: str,
+    api_key: str,
+    max_wait_s: float = 90.0,
+    poll_interval_s: float = 3.0,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> dict[str, Any]:
+    """Poll VirusTotal analysis status until completed or timeout."""
+    url = f"https://www.virustotal.com/api/v3/analyses/{analysis_id.strip()}"
+    deadline = time.monotonic() + max_wait_s
+    while time.monotonic() < deadline:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "x-apikey": api_key.strip(),
+                "Accept": "application/json",
+                "User-Agent": "VoidBox-HashCheck/1.3",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            attrs = payload.get("data", {}).get("attributes", {}) or {}
+            st = str(attrs.get("status", "")).lower()
+            if st == "completed":
+                stats = attrs.get("stats", {}) or {}
+                mal = int(stats.get("malicious", 0))
+                susp = int(stats.get("suspicious", 0))
+                undet = int(stats.get("undetected", 0))
+                harmless = int(stats.get("harmless", 0))
+                total = mal + susp + undet + harmless
+                return {
+                    "status": "found",
+                    "malicious": mal,
+                    "suspicious": susp,
+                    "total": total,
+                    "message": f"{mal} / {total} detections",
+                }
+            if on_progress is not None:
+                on_progress(f"Scanning ({st or 'queued'})...")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                return {"status": "rate_limited", "malicious": 0, "suspicious": 0, "total": 0, "message": "API quota limit"}
+            return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "message": f"Poll HTTP {exc.code}"}
+        except Exception as exc:
+            return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "message": str(exc)[:50]}
+        time.sleep(poll_interval_s)
+    return {"status": "timeout", "malicious": 0, "suspicious": 0, "total": 0, "message": "Still scanning on VT"}
 
 
 def _find_chromium_browser() -> Optional[str]:
@@ -266,9 +366,10 @@ class DetectionRingWidget(QWidget):
 
 
 class VirusTotalMiniWindow(QWidget):
-    """Small standalone hash-check window showing filename, ring score, and lookup buttons."""
+    """Small standalone check window: checks hash, auto-uploads new files to VT, shows ring score."""
 
     _result_ready = pyqtSignal(dict)
+    _progress_update = pyqtSignal(str, str)
 
     def __init__(self, file_path: Path, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -276,6 +377,7 @@ class VirusTotalMiniWindow(QWidget):
         self._filename = file_path.name
         self._sha256 = ""
         self._urls: dict[str, str] = {}
+        self._auto_opened_browser = False
 
         self.setWindowTitle(f"{self._filename} - VirusTotal Check...")
         self.setMinimumSize(270, 255)
@@ -323,7 +425,7 @@ class VirusTotalMiniWindow(QWidget):
 
         self.btn_key = QPushButton("API Key")
         self.btn_key.setProperty("compact", True)
-        self.btn_key.setToolTip("Set optional VirusTotal API v3 key for live inline score")
+        self.btn_key.setToolTip("Set free VirusTotal API v3 key for automatic file upload & inline ring score")
         self.btn_key.clicked.connect(self._on_set_api_key)
 
         extra_row.addWidget(self.btn_mb, 1)
@@ -332,7 +434,12 @@ class VirusTotalMiniWindow(QWidget):
         root.addLayout(extra_row)
 
         self._result_ready.connect(self._apply_lookup_result)
+        self._progress_update.connect(self._apply_progress)
         self._start_lookup()
+
+    def _apply_progress(self, ring_text: str, status_text: str) -> None:
+        self.ring.set_result("loading", label=ring_text)
+        self.status_label.setText(status_text)
 
     def _start_lookup(self) -> None:
         self.setWindowTitle(f"{self._filename} - VirusTotal Check...")
@@ -344,8 +451,33 @@ class VirusTotalMiniWindow(QWidget):
             except Exception as exc:
                 self._result_ready.emit({"status": "error", "sha256": "", "message": f"Read error: {exc}"})
                 return
+
             api_key = load_vt_api_key()
+            if not api_key:
+                self._result_ready.emit(
+                    {
+                        "status": "no_key",
+                        "sha256": sha,
+                        "malicious": 0,
+                        "total": 0,
+                        "message": "Opened VT in browser (set API Key for inline upload)",
+                    }
+                )
+                return
+
+            self._progress_update.emit("CHK", "Checking hash on VirusTotal...")
             res = fetch_virustotal_summary(sha, api_key)
+            if res.get("status") == "not_found":
+                self._progress_update.emit("UP...", "New file -- uploading to VirusTotal...")
+                up = upload_file_to_virustotal(self._file_path, api_key)
+                if up.get("status") == "queued" and up.get("analysis_id"):
+                    res = poll_virustotal_analysis(
+                        str(up["analysis_id"]),
+                        api_key,
+                        on_progress=lambda msg: self._progress_update.emit("SCAN", msg),
+                    )
+                else:
+                    res = up
             res["sha256"] = sha
             self._result_ready.emit(res)
 
@@ -369,13 +501,16 @@ class VirusTotalMiniWindow(QWidget):
             self.ring.set_result("found", malicious=mal, total=total, label=f"{mal}/{total}")
             self.status_label.setText(f"SHA256: {self._sha256[:16]}... | {msg}")
         elif status == "no_key":
-            self.setWindowTitle(f"{self._filename} - VirusTotal | Hash Ready")
-            self.ring.set_result("no_key", label="SHA256")
-            self.status_label.setText(f"{self._sha256[:20]}... (click Open VT or set API Key)")
-        elif status == "not_found":
-            self.setWindowTitle(f"{self._filename} - VirusTotal | Not Found")
-            self.ring.set_result("not_found", label="N/A")
-            self.status_label.setText("Hash not seen on VirusTotal yet")
+            self.setWindowTitle(f"{self._filename} - VirusTotal | Browser")
+            self.ring.set_result("no_key", label="VT")
+            self.status_label.setText("Opened VirusTotal (set API Key for auto-upload)")
+            if not self._auto_opened_browser and has_hash and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                self._auto_opened_browser = True
+                self._open_site("virustotal")
+        elif status == "timeout":
+            self.setWindowTitle(f"{self._filename} - VirusTotal | Scanning")
+            self.ring.set_result("loading", label="SCAN")
+            self.status_label.setText("Uploaded! Still scanning -- click Open VirusTotal")
         else:
             self.setWindowTitle(f"{self._filename} - VirusTotal | {msg}")
             self.ring.set_result("error", label="ERR")
