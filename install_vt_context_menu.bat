@@ -31,7 +31,7 @@ exit /b 1
 
 :done
 echo.
-echo [OK] Added "Check in VirusTotal (VoidBox)" to Windows file context menu (files only, up to 5 at once).
+echo [OK] Added "Check in VirusTotal (VoidBox)" to Windows file context menu (files only, up to 15 at once; VT free API allows 4 req/min with auto-retry).
 echo.
 echo HOW TO USE:
 echo   - On Windows 11: hold SHIFT + Right-Click on any file (or click "Show more options")

@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 import webbrowser
 
-from PyQt5.QtCore import Qt, QRectF, pyqtSignal
+from PyQt5.QtCore import Qt, QRectF, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -49,9 +49,9 @@ from PyQt5.QtWidgets import (
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
 from voidbox.gui.theme import PALETTE, apply_theme
 
-MAX_VT_CHECK_FILES = 5
-_COMPACT_SIZE = (330, 275)
-_EXPANDED_SIZE = (490, 470)
+MAX_VT_CHECK_FILES = 15
+_COMPACT_SIZE = (335, 285)
+_EXPANDED_SIZE = (495, 495)
 
 
 def compute_file_sha256(path: str | Path) -> str:
@@ -407,22 +407,37 @@ class VTSettingsDialog(QDialog):
 
 
 class DetectionRingWidget(QWidget):
-    """Compact circular detection score ring (VirusTotal-style)."""
+    """Compact circular detection score ring with smooth spinner animation while scanning."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(104, 104)
-        self.setMaximumSize(116, 116)
+        self.setMinimumSize(108, 108)
+        self.setMaximumSize(118, 118)
         self._malicious = 0
         self._total = 0
         self._label = "..."
         self._state = "loading"  # loading | found | no_key | error
+        self._spin_angle = 90
+        self._spin_timer = QTimer(self)
+        self._spin_timer.setInterval(30)
+        self._spin_timer.timeout.connect(self._on_spin_tick)
+        self._spin_timer.start()
+
+    def _on_spin_tick(self) -> None:
+        self._spin_angle = (self._spin_angle - 8) % 360
+        self.update()
 
     def set_result(self, state: str, malicious: int = 0, total: int = 0, label: str = "") -> None:
         self._state = state
         self._malicious = max(0, malicious)
         self._total = max(0, total)
         self._label = label or (f"{self._malicious}/{self._total}" if state == "found" else state.upper())
+        if state == "loading":
+            if not self._spin_timer.isActive():
+                self._spin_timer.start()
+        else:
+            if self._spin_timer.isActive():
+                self._spin_timer.stop()
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
@@ -442,7 +457,7 @@ class DetectionRingWidget(QWidget):
                 ring_color = QColor(PALETTE.get("warn", "#f59e0b"))
             else:
                 ring_color = QColor(PALETTE.get("danger", "#ef4444"))
-        elif self._state == "no_key":
+        elif self._state in ("no_key", "loading"):
             ring_color = QColor(PALETTE.get("accent", "#3b82f6"))
         else:
             ring_color = QColor(PALETTE.get("muted", "#8b95a7"))
@@ -452,7 +467,12 @@ class DetectionRingWidget(QWidget):
         painter.setPen(track_pen)
         painter.drawEllipse(rect)
 
-        if self._state == "found":
+        if self._state == "loading":
+            arc_pen = QPen(ring_color, 7.0)
+            arc_pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(arc_pen)
+            painter.drawArc(rect, self._spin_angle * 16, -95 * 16)
+        elif self._state == "found":
             ratio = 1.0 if self._malicious == 0 else min(1.0, max(0.08, self._malicious / max(1, self._total)))
             span = int(-round(ratio * 360 * 16))
             arc_pen = QPen(ring_color, 7.0)
@@ -522,6 +542,8 @@ class VirusTotalMiniWindow(QWidget):
         self.results_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.results_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.results_table.verticalHeader().setVisible(False)
+        self.results_table.verticalHeader().setDefaultSectionSize(28)
+        self.results_table.setMinimumHeight(115)
         self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.results_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.results_table.setVisible(False)
@@ -568,12 +590,28 @@ class VirusTotalMiniWindow(QWidget):
 
         self._result_ready.connect(self._apply_lookup_result)
         self._progress_update.connect(self._apply_progress)
+        self._scan_started_at = time.monotonic()
+        self._base_status_text = "Computing SHA-256..."
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._on_elapsed_tick)
         self._start_lookup()
+
+    def _on_elapsed_tick(self) -> None:
+        secs = max(0, int(time.monotonic() - self._scan_started_at))
+        self.status_label.setText(f"{self._base_status_text} ({secs}s)")
 
     def _apply_progress(self, title_suffix: str, ring_text: str, status_text: str) -> None:
         self.setWindowTitle(f"{self._filename} - {title_suffix}")
         self.ring.set_result("loading", label=ring_text)
-        self.status_label.setText(status_text)
+        self._base_status_text = status_text
+        secs = max(0, int(time.monotonic() - self._scan_started_at))
+        self.status_label.setText(f"{status_text} ({secs}s)" if secs > 0 else status_text)
+        if self._sha256:
+            self._urls = build_lookup_urls(self._sha256)
+            self.btn_open_vt.setEnabled(True)
+            self.btn_mb.setEnabled(True)
+            self.btn_ha.setEnabled(True)
 
     def _start_lookup(self) -> None:
         self.results_table.setVisible(False)
@@ -581,6 +619,9 @@ class VirusTotalMiniWindow(QWidget):
         self.resize(_COMPACT_SIZE[0], _COMPACT_SIZE[1])
         self.setWindowTitle(f"{self._filename} - VirusTotal Check...")
         self.ring.set_result("loading", label="...")
+        self._scan_started_at = time.monotonic()
+        self._base_status_text = "Computing SHA-256..."
+        self._elapsed_timer.start()
 
         def _worker() -> None:
             try:
@@ -588,6 +629,7 @@ class VirusTotalMiniWindow(QWidget):
             except Exception as exc:
                 self._result_ready.emit({"status": "error", "sha256": "", "detections": [], "message": f"Read error: {exc}"})
                 return
+            self._sha256 = sha
 
             api_key = load_vt_api_key()
             if not api_key:
@@ -605,9 +647,17 @@ class VirusTotalMiniWindow(QWidget):
 
             self._progress_update.emit("VirusTotal Check...", "CHK", "Checking hash on VirusTotal...")
             res = fetch_virustotal_summary(sha, api_key)
+            if res.get("status") == "rate_limited":
+                self._progress_update.emit("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying...")
+                time.sleep(16.0)
+                res = fetch_virustotal_summary(sha, api_key)
             if res.get("status") == "not_found":
                 self._progress_update.emit("VirusTotal Uploading...", "UP...", "New file -- uploading to VirusTotal...")
                 up = upload_file_to_virustotal(self._file_path, api_key)
+                if up.get("status") == "rate_limited":
+                    self._progress_update.emit("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying upload...")
+                    time.sleep(16.0)
+                    up = upload_file_to_virustotal(self._file_path, api_key)
                 if up.get("status") == "queued" and up.get("analysis_id"):
                     res = poll_virustotal_analysis(
                         str(up["analysis_id"]),
@@ -644,6 +694,7 @@ class VirusTotalMiniWindow(QWidget):
             self.resize(_EXPANDED_SIZE[0], _EXPANDED_SIZE[1])
 
     def _apply_lookup_result(self, res: dict[str, Any]) -> None:
+        self._elapsed_timer.stop()
         self._sha256 = str(res.get("sha256", ""))
         self._urls = build_lookup_urls(self._sha256) if self._sha256 else {}
         has_hash = bool(self._sha256)

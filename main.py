@@ -180,7 +180,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--vt-check",
         nargs="+",
         default=None,
-        help="Open compact VirusTotal / Threat-Intel hash lookup mini-window(s) for up to 5 files",
+        help="Open compact VirusTotal / Threat-Intel hash lookup mini-window(s) for up to 15 files",
     )
     return parser
 

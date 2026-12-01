@@ -84,9 +84,16 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 | :--- | :--- | :--- |
 | **`setup_and_launch_sandbox.bat`** | **Host PC (run this)** | Verifies Windows Sandbox, creates `C:\SandboxShare\Samples` & `Reports`, generates `Sandbox_Runner.wsb`, and launches the VM. |
 | **`run_in_sandbox.bat`** | **Inside Sandbox (auto)** | Executed automatically via `.wsb` inside the VM to seed decoy files, unblock `VoidBox.exe`, and start it elevated. Do not run manually on host. |
-| **`install_vt_context_menu.bat`** | **Host PC (optional)** | Adds `"Check in VirusTotal (VoidBox)"` to Explorer right-click menu (on Windows 11: hold `Shift + Right-Click`). Supports up to 5 files, auto-uploads new files via optional free VT API key, or opens VT immediately in a mini window. |
+| **`install_vt_context_menu.bat`** | **Host PC (optional)** | Adds `"Check in VirusTotal (VoidBox)"` to Explorer right-click menu (on Windows 11: hold `Shift + Right-Click`). Supports up to 15 files (with automatic retry on VT's 4 req/min public limit), live animated spinner, auto-upload of new files, and an expanding AV engine results table. |
 | **`uninstall_vt_context_menu.bat`** | **Host PC (optional)** | Cleanly removes the `HKCU\Software\Classes\*\shell\VoidBoxVT` context menu key. |
 | **`VoidBox.exe`** | **Inside Sandbox / `--vt-check`** | Standalone PyInstaller binary (no Python installation required). |
+
+### Right-Click VirusTotal Mini-Widget (Optional)
+
+Run **`install_vt_context_menu.bat`** once to register `"Check in VirusTotal (VoidBox)"` for files in Windows Explorer (folders are ignored; remove anytime with **`uninstall_vt_context_menu.bat`**):
+
+- On **Windows 11**, hold **`Shift + Right-Click`** on a file (or click *Show more options*) and select **`Check in VirusTotal (VoidBox)`**.
+- Click **`Settings`** inside the mini-window to paste your personal free VirusTotal API v3 key (4 requests/min, 500/day). Unknown files up to 32 MB are uploaded automatically with a live spinning progress ring, and the window expands with the per-engine AV detection breakdown once complete.
 
 ### Option 2: Run from Source (Python 3.10+)
 
