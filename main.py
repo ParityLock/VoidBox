@@ -182,6 +182,22 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Open compact VirusTotal / Threat-Intel hash lookup mini-window(s) for up to 15 files",
     )
+    parser.add_argument(
+        "--send-to-samples",
+        nargs="+",
+        default=None,
+        help=r"Copy selected file(s) directly into C:\SandboxShare\Samples",
+    )
+    parser.add_argument(
+        "--open-vt-upload",
+        action="store_true",
+        help="Open the clean VirusTotal web upload page in a mini browser window",
+    )
+    parser.add_argument(
+        "--setup-context-menu",
+        action="store_true",
+        help="Open the interactive Windows Explorer context menu setup dialog",
+    )
     return parser
 
 
@@ -191,6 +207,19 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.setup_context_menu:
+            from voidbox.gui.context_menu_setup import run_context_menu_setup_gui
+
+            return run_context_menu_setup_gui()
+        if args.open_vt_upload:
+            from voidbox.gui.vt_widget import open_url_in_mini_browser
+
+            open_url_in_mini_browser("https://www.virustotal.com/gui/home/upload")
+            return 0
+        if args.send_to_samples:
+            from voidbox.gui.vt_widget import run_send_to_samples_cli
+
+            return run_send_to_samples_cli(list(args.send_to_samples))
         if args.vt_check:
             from voidbox.gui.vt_widget import run_vt_check_gui
 

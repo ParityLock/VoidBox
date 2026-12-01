@@ -545,6 +545,16 @@ class VoidBoxMainWindow(QMainWindow):
             act.triggered.connect(lambda _checked=False, tid=theme_id: self._on_theme_selected(tid))
             self._theme_action_group.addAction(act)
             self._theme_actions[theme_id] = act
+        settings_menu.addSeparator()
+        act_ctx = settings_menu.addAction("Explorer Context Menu...")
+        act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
+        act_ctx.triggered.connect(self._on_context_menu_setup_clicked)
+
+    def _on_context_menu_setup_clicked(self) -> None:
+        from voidbox.gui.context_menu_setup import ContextMenuSetupDialog
+
+        dlg = ContextMenuSetupDialog(self)
+        dlg.exec_()
 
     def _on_theme_selected(self, theme_id: str) -> None:
         app = QApplication.instance()

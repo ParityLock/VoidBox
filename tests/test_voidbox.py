@@ -933,6 +933,75 @@ class VoidBoxTestSuite(unittest.TestCase):
         self.assertIn(sha, urls["malwarebazaar"])
         self.assertIn(sha, urls["hybrid_analysis"])
 
+    def test_vt_cache_samples_copy_and_context_menu_dialog(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.gui.context_menu_setup import (
+            CONTEXT_MENU_ITEMS,
+            ContextMenuSetupDialog,
+            build_expected_command,
+        )
+        from voidbox.gui.vt_widget import (
+            VirusTotalMiniWindow,
+            copy_file_to_voidbox_samples,
+            load_cached_vt_result,
+            save_cached_vt_result,
+        )
+
+        # Verify cache roundtrip + cached flag
+        fake_sha = "a" * 64
+        sample_res = {
+            "status": "found",
+            "malicious": 1,
+            "suspicious": 0,
+            "total": 60,
+            "detections": [("TestAV", "malicious", "Test.Trojan")],
+            "all_engines": [("TestAV", "malicious", "Test.Trojan"), ("CleanAV", "undetected", "undetected")],
+            "metadata": {"type_description": "PE32", "first_seen": "2026-11-30 10:00 UTC", "last_analysis": "2026-12-01 10:00 UTC", "size": 1234},
+            "message": "1 / 60 detections",
+        }
+        save_cached_vt_result(fake_sha, sample_res)
+        cached = load_cached_vt_result(fake_sha)
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertTrue(cached["from_cache"])
+        self.assertEqual(cached["malicious"], 1)
+
+        # Verify Send to VoidBox Samples copy with collision handling
+        tmp_root = Path(self._temp_dir.name)
+        src_file = tmp_root / "drop_test.txt"
+        src_file.write_text("hello sample", encoding="utf-8")
+        share_root = tmp_root / "share"
+        dest1 = copy_file_to_voidbox_samples(src_file, share_dir=share_root)
+        dest2 = copy_file_to_voidbox_samples(src_file, share_dir=share_root)
+        self.assertTrue(dest1.is_file() and dest2.is_file())
+        self.assertNotEqual(dest1.name, dest2.name)
+
+        # Verify VT window applies cached result with soft-red Re-scan outline + All Engines toggle
+        app = QApplication.instance() or QApplication([])
+        w = VirusTotalMiniWindow(src_file)
+        try:
+            cached["sha256"] = fake_sha
+            cached["token"] = w._scan_token
+            w._apply_lookup_result(cached)
+            self.assertIn("#ef4444", w.btn_rescan.styleSheet())
+            self.assertEqual(w.results_table.rowCount(), 1)
+            w.btn_toggle_engines.setChecked(True)
+            self.assertEqual(w.results_table.rowCount(), 2)
+        finally:
+            w.close()
+
+        # Verify ContextMenuSetupDialog builds cleanly with all 3 options
+        self.assertEqual([it["key"] for it in CONTEXT_MENU_ITEMS], ["VoidBoxVT", "VoidBoxSamples", "VoidBoxOpenVT"])
+        self.assertIn("--send-to-samples", build_expected_command('--send-to-samples "%1"'))
+        dlg = ContextMenuSetupDialog()
+        try:
+            self.assertEqual(set(dlg._checkboxes.keys()), {"VoidBoxVT", "VoidBoxSamples", "VoidBoxOpenVT"})
+        finally:
+            dlg.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

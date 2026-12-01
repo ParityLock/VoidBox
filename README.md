@@ -88,12 +88,14 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 | **`uninstall_vt_context_menu.bat`** | **Host PC (optional)** | Cleanly removes the `HKCU\Software\Classes\*\shell\VoidBoxVT` context menu key. |
 | **`VoidBox.exe`** | **Inside Sandbox / `--vt-check`** | Standalone PyInstaller binary (no Python installation required). |
 
-### Right-Click VirusTotal Mini-Widget (Optional)
+### Right-Click Explorer Context Menu & VirusTotal Mini-Widget (Optional)
 
-Run **`install_vt_context_menu.bat`** once to register `"Check in VirusTotal (VoidBox)"` for files in Windows Explorer (folders are ignored; remove anytime with **`uninstall_vt_context_menu.bat`**):
+Run **`install_vt_context_menu.bat`** (or open **`Settings -> Explorer Context Menu...`** inside VoidBox) to open the checkbox setup dialog for Windows Explorer file actions (folders are ignored; remove anytime via **Remove All** or **`uninstall_vt_context_menu.bat`**):
 
-- On **Windows 11**, hold **`Shift + Right-Click`** on a file (or click *Show more options*) and select **`Check in VirusTotal (VoidBox)`**.
-- Click **`Settings`** inside the mini-window to paste your personal free VirusTotal API v3 key (4 requests/min, 500/day). Unknown files up to 32 MB are uploaded automatically with a live spinning progress ring, and the window expands with the per-engine AV detection breakdown once complete.
+- **Check in VirusTotal (VoidBox):** Compact ring widget with synced Dark/OLED/Light themes, Drag & Drop, 10-minute local cache (soft-red `Re-scan` outline), streaming auto-upload up to 650 MB with percentage progress, `Pin` + orange taskbar `Notify`, `Flagged Only / All Engines` breakdown, `Copy SHA / Summary`, and `Send to VoidBox Samples`.
+- **Send to VoidBox Samples:** Copies selected files straight into `C:\SandboxShare\Samples` for Windows Sandbox detonation.
+- **Open VirusTotal (Upload Page):** Opens VirusTotal's web upload page in a clean standalone mini browser window.
+- On **Windows 11**, hold **`Shift + Right-Click`** on a file (or click *Show more options*) to see installed entries. Re-running the setup dialog automatically detects outdated paths and lets you update or toggle checkboxes anytime.
 
 ### Option 2: Run from Source (Python 3.10+)
 

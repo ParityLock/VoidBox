@@ -2,6 +2,17 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.3.2] - 2026-12-01
+
+### Added & Improved
+- **Interactive Windows Explorer Context Menu Manager (`voidbox/gui/context_menu_setup.py`, `--setup-context-menu`, `Settings -> Explorer Context Menu...`)**: Checkbox dialog to install, update, or remove right-click file actions (`Check in VirusTotal (VoidBox)`, `Send to VoidBox Samples`, `Open VirusTotal (Upload Page)`). Automatically detects stale paths on re-run so existing shortcuts can be updated in one click.
+- **VirusTotal Mini-Widget Overhaul (`voidbox/gui/vt_widget.py`)**:
+  - Theme selector inside `Settings` synced with VoidBox (`Dark Legacy`, `Full Dark OLED`, `Light`).
+  - Smooth spinning progress ring + live timer, streaming large-file uploads (32 MB - 650 MB via `/files/upload_url`) with live percentage arc, and automatic retry on VT's 4 req/min limit (up to 15 files).
+  - 10-minute local hash cache (`vt_cache.json`) with soft-red outline highlight on the **`Re-scan`** button when showing cached data.
+  - **`Copy SHA`**, **`Copy Summary`**, **`Send to VoidBox Samples`**, **`Flagged Only / All Engines`** table toggle, file metadata (`size`, `type`, `First Seen`, `Last Analysis`), and **Drag & Drop** support.
+  - **`Pin`** (always-on-top) and **`Notify`** (Win32 orange taskbar flash via `FlashWindowEx`) toggles with opt-in defaults in `Settings`.
+
 ## [1.3.1] - 2026-12-01
 
 ### Improved
