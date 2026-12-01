@@ -8,6 +8,16 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy" /v VerifiedAndReputabl
 "%SystemRoot%\System32\CiTool.exe" -r >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue } catch {}"
 
+rem Seed realistic decoy files only inside Windows Sandbox (WDAGUtilityAccount) so Anti-VM/stealer samples do not exit early on an empty desktop
+if /I "%USERNAME%"=="WDAGUtilityAccount" (
+    if not exist "%USERPROFILE%\Documents\Q4_Invoice_Summary.txt" (
+        echo Invoice #4812 - Paid 2026-10-14 > "%USERPROFILE%\Documents\Q4_Invoice_Summary.txt"
+        echo Quarterly Budget Notes > "%USERPROFILE%\Documents\Budget_2026.txt"
+        echo Meeting notes and action items > "%USERPROFILE%\Desktop\Work_Notes.txt"
+        echo Seed phrase reminder: check hardware key > "%USERPROFILE%\Documents\Wallet_Notes.txt"
+    )
+)
+
 if exist "%VOIDBOX_DIR%main.py" (
     if exist "%PY_MOUNT%\pythonw.exe" (
         set "PYTHONHOME=%PY_MOUNT%"

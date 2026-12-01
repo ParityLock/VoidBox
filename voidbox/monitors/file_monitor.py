@@ -13,6 +13,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Optional
 
+from voidbox.core.allowlist import load_baseline_allowlist
 from voidbox.core.event_bus import EventBus
 from voidbox.core.models import EventCategory, Severity
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
@@ -190,6 +191,7 @@ class FileMonitor(BaseMonitor):
     ) -> None:
         super().__init__("FileMonitor", event_bus)
         self._on_dropped_file = on_dropped_file
+        self._allowlist = load_baseline_allowlist()
 
         raw_hotspots = _discover_default_hotspots()
         self._hotspot_dirs: list[str] = _dedupe_norm_list(raw_hotspots)
@@ -504,9 +506,14 @@ class FileMonitor(BaseMonitor):
         if _is_under_any(full_path, self._exclude_prefixes):
             return
 
-        # Ignore Python bytecode cache noise (especially during [HOST] tests)
+        # Ignore baseline Windows/host noise from rules/allowlist.json and internal capture files
         full_lower = full_path.lower()
-        if ext in (".pyc", ".pyo") or "\\__pycache__\\" in full_lower or fname == "capture_lite.pcap":
+        if (
+            ext in (".pyc", ".pyo")
+            or "\\__pycache__\\" in full_lower
+            or fname == "capture_lite.pcap"
+            or self._allowlist.is_ignored_file(full_path)
+        ):
             return
 
         is_write_or_rename = action_name in ("CREATED", "MODIFIED", "RENAMED_NEW")

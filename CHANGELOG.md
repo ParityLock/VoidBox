@@ -2,6 +2,16 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.3.0] - 2026-12-01
+
+### Added
+- **Clipboard Clipper & ClickFix Watchdog (`voidbox/monitors/clipboard_monitor.py`)**: Monitors Win32 clipboard sequence changes and attributes writes via `GetClipboardOwner` / `GetWindowThreadProcessId` to detect cryptocurrency address swaps (`DANG_CLIPBOARD_CRYPTO_HIJACK`, `T1115`, +70) and staged ClickFix commands (`SUSP_CLIPBOARD_CLICKFIX_CMD`, `T1115`, +30).
+- **External Baseline Allowlist (`rules/allowlist.json` + `voidbox/core/allowlist.py`)**: Configurable OS/host noise exclusions (processes, file path fragments, extensions, DNS suffixes) merged automatically with user overrides in `%LOCALAPPDATA%\VoidBox\rules\allowlist.json`.
+- **Explorer Context-Menu VirusTotal Mini-Widget (`--vt-check`, `voidbox/gui/vt_widget.py`, `install_vt_context_menu.bat`, `uninstall_vt_context_menu.bat`)**: Right-click up to 5 files (directories ignored) to compute local SHA-256 without uploading, render a compact detection ring via optional VirusTotal API v3 key, and open VirusTotal / MalwareBazaar / Hybrid Analysis in an independent mini browser window.
+- **Windows Sandbox Decoy Seeding (`run_in_sandbox.bat`)**: Automatically seeds realistic decoy documents under `WDAGUtilityAccount` inside Windows Sandbox so anti-VM/stealer samples do not exit early on an empty desktop.
+- **Supply Chain Build Provenance (`.github/workflows/release.yml`)**: Added `actions/attest-build-provenance@v2` (Sigstore) for release archives and `SHA256SUMS.txt`.
+- **Engineering Docs & Benign Probe**: Rewrote `README.md` with explicit Win32 technical specifications, an honest **Limitations & Threat Model** section, an expanded roadmap through `v1.5`, and added `examples/benign_tests/benign_telemetry_probe.py`.
+
 ## [1.2.1] - 2026-12-01
 
 ### Added

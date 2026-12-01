@@ -9,6 +9,7 @@ from collections import deque
 from pathlib import Path
 from typing import Optional
 
+from voidbox.core.allowlist import BaselineAllowlist, load_baseline_allowlist
 from voidbox.core.custom_rules import CompiledCustomRule, load_custom_rules
 from voidbox.core.event_bus import EventBus, utc_now_iso
 from voidbox.core.models import (
@@ -314,6 +315,26 @@ RULES_CATALOG: list[HeuristicRule] = [
         mitre_id="T1027",
         mitre_tactic="Defense Evasion",
     ),
+    HeuristicRule(
+        rule_id="DANG_CLIPBOARD_CRYPTO_HIJACK",
+        title="Clipboard Crypto-Address Hijack (ClipBanker)",
+        verdict_tier=VerdictStatus.DANGEROUS,
+        score_delta=70,
+        description="A cryptocurrency wallet address in the Windows clipboard was silently replaced with a different address.",
+        example="BTC/ETH/TRX address swapped in clipboard by a clipper process.",
+        mitre_id="T1115",
+        mitre_tactic="Collection",
+    ),
+    HeuristicRule(
+        rule_id="SUSP_CLIPBOARD_CLICKFIX_CMD",
+        title="Suspicious Command Written to Clipboard (ClickFix)",
+        verdict_tier=VerdictStatus.SUSPICIOUS,
+        score_delta=30,
+        description="An encoded PowerShell cradle or remote LOLBin command was written to the Windows clipboard.",
+        example="Clipboard populated with mshta https://... or powershell -enc ...",
+        mitre_id="T1115",
+        mitre_tactic="Collection",
+    ),
 ]
 
 _RULES_BY_ID: dict[str, HeuristicRule] = {rule.rule_id: rule for rule in RULES_CATALOG}
@@ -519,6 +540,7 @@ class HeuristicEngine:
         self._suspicious_pids: set[int] = set()
         self._custom_rules: list[CompiledCustomRule] = []
         self._rules_by_id: dict[str, HeuristicRule] = {}
+        self._allowlist: BaselineAllowlist = load_baseline_allowlist()
         self._reload_custom_rules_locked()
 
     def _reload_custom_rules_locked(self) -> None:
@@ -772,7 +794,25 @@ class HeuristicEngine:
                 if not self._is_benign_browser_event_locked(event, details):
                     self._eval_memory_locked(event, details, pid, elapsed_ms, to_emit)
             elif cat == EventCategory.EVASION:
-                if not (event.severity in (Severity.INFO, Severity.GOOD) and action_up.endswith(("_READY", "_ARMED"))):
+                if action_up == "CLIPBOARD_CRYPTO_SWAP":
+                    self._record_rule_locked(
+                        "DANG_CLIPBOARD_CRYPTO_HIJACK",
+                        evidence=event.summary or event.target or action_up,
+                        elapsed_ms=elapsed_ms,
+                        pid=pid,
+                        emit_queue=to_emit,
+                    )
+                elif action_up == "CLIPBOARD_SUSPICIOUS_CMD":
+                    self._record_rule_locked(
+                        "SUSP_CLIPBOARD_CLICKFIX_CMD",
+                        evidence=event.summary or event.target or action_up,
+                        elapsed_ms=elapsed_ms,
+                        pid=pid,
+                        emit_queue=to_emit,
+                    )
+                elif action_up == "CLIPBOARD_MODIFIED":
+                    pass
+                elif not (event.severity in (Severity.INFO, Severity.GOOD) and action_up.endswith(("_READY", "_ARMED"))):
                     if not self._is_benign_browser_event_locked(event, details):
                         self._record_rule_locked(
                             "SUSP_EVASION_SLEEP_OR_VM",
@@ -966,6 +1006,8 @@ class HeuristicEngine:
         emit_queue: list[dict],
     ) -> None:
         domain = str(details.get("domain") or event.target or event.summary or "").lower()
+        if self._allowlist.is_ignored_domain(domain):
+            return
         if any(wh in domain for wh in _WEBHOOK_DOMAINS):
             self._record_rule_locked(
                 "SUSP_MEM_WEBHOOK_OR_CRED",

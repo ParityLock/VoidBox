@@ -176,6 +176,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strict-lockdown", action="store_true", help="Enable strict sandbox outbound lockdown")
     parser.add_argument("--no-self-protect", action="store_true", help="Disable active Kill-Switch watchdog")
     parser.add_argument("--export-dir", default="", help="Additional report export root directory")
+    parser.add_argument(
+        "--vt-check",
+        nargs="+",
+        default=None,
+        help="Open compact VirusTotal / Threat-Intel hash lookup mini-window(s) for up to 5 files",
+    )
     return parser
 
 
@@ -185,6 +191,10 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.vt_check:
+            from voidbox.gui.vt_widget import run_vt_check_gui
+
+            return run_vt_check_gui(list(args.vt_check))
         if args.generate_wsb:
             return _run_generate_wsb(args)
         if args.headless:

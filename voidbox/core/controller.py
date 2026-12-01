@@ -53,6 +53,7 @@ from voidbox.core.win32_native import (
     suspend_process,
     terminate_process,
 )
+from voidbox.monitors.clipboard_monitor import ClipboardMonitor
 from voidbox.monitors.file_monitor import FileMonitor
 from voidbox.monitors.memory_evasion import EvasionAndEventLogMonitor, MemoryStringsDumper
 from voidbox.monitors.network_monitor import FirewallController, NetworkAndDnsMonitor
@@ -112,6 +113,7 @@ class AnalysisController:
         self._registry_mon: Optional[RegistryMonitor] = None
         self._network_mon: Optional[NetworkAndDnsMonitor] = None
         self._tls_mon: Optional[TlsSniPcapMonitor] = None
+        self._clipboard_mon: Optional[ClipboardMonitor] = None
         self._evasion_mon: Optional[EvasionAndEventLogMonitor] = None
         self._self_protect: Optional[SelfProtectWatchdog] = None
         self._timeout_thread: Optional[threading.Thread] = None
@@ -317,6 +319,12 @@ class AnalysisController:
             )
             pcap_file = (self._session_dirs[0] / "capture_lite.pcap") if self._session_dirs else None
             self._tls_mon = TlsSniPcapMonitor(self.event_bus, pcap_path=pcap_file)
+            self._clipboard_mon = ClipboardMonitor(
+                self.event_bus,
+                get_tracked_pids=self._process_mon.get_tracked_pids,
+                get_process_name=self._lookup_process_name,
+                own_pids=get_own_process_pids(),
+            )
             self._evasion_mon = EvasionAndEventLogMonitor(
                 self.event_bus,
                 get_processes=self._process_mon.get_processes,
@@ -337,6 +345,7 @@ class AnalysisController:
                 self._registry_mon,
                 self._network_mon,
                 self._tls_mon,
+                self._clipboard_mon,
                 self._evasion_mon,
                 self._self_protect,
             ]
@@ -847,6 +856,7 @@ class AnalysisController:
             for m in (
                 self._self_protect,
                 self._evasion_mon,
+                self._clipboard_mon,
                 self._tls_mon,
                 self._network_mon,
                 self._registry_mon,
