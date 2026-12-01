@@ -38,7 +38,7 @@ It arms all telemetry monitors and Windows Firewall blocks *before* target execu
 | **Win+R (ClickFix) Pre-Flight Parser** | Statically strips `^` carets and backticks, decodes `-enc` / `FromBase64String` (UTF-16LE and UTF-8), extracts URLs and LOLBins prior to detonation, and runs the command inside the Job Object. |
 | **Self-Protect Kill-Switch** | Detects `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD` tampering, killer commands (`taskkill`), and protected file modifications; suspends via `NtSuspendProcess`, dumps memory, calls `TerminateJobObject`, and remediates HKCU policies. |
 | **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports structured JSON + Markdown reports with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
-| **Context Menu Hash Lookup & Themes** | Optional Windows Explorer file context menu (`install_vt_context_menu.bat`) launching compact hash-check windows (`--vt-check`, up to 5 files, folders ignored) with local SHA-256, optional VT API v3 detection ring, and 1-click lookups on VirusTotal / MalwareBazaar / Hybrid Analysis. UI supports **Dark (Legacy)** (default), **Full Dark (OLED)**, and **Light** under `Settings -> Themes`. |
+| **Explorer Context Menu & VT Mini-Widget** | Interactive checkbox installer (`install_vt_context_menu.bat` / `--setup-context-menu`) managing 3 file-only right-click actions (`Check in VirusTotal`, `Send to VoidBox Samples`, `Open VirusTotal Upload Page`) for up to 15 files at once. Includes synced **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes under `Settings -> Themes`. |
 
 ## Architecture
 
@@ -84,18 +84,36 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 | :--- | :--- | :--- |
 | **`setup_and_launch_sandbox.bat`** | **Host PC (run this)** | Verifies Windows Sandbox, creates `C:\SandboxShare\Samples` & `Reports`, generates `Sandbox_Runner.wsb`, and launches the VM. |
 | **`run_in_sandbox.bat`** | **Inside Sandbox (auto)** | Executed automatically via `.wsb` inside the VM to seed decoy files, unblock `VoidBox.exe`, and start it elevated. Do not run manually on host. |
-| **`install_vt_context_menu.bat`** | **Host PC (optional)** | Adds `"Check in VirusTotal (VoidBox)"` to Explorer right-click menu (on Windows 11: hold `Shift + Right-Click`). Supports up to 15 files (with automatic retry on VT's 4 req/min public limit), live animated spinner, auto-upload of new files, and an expanding AV engine results table. |
-| **`uninstall_vt_context_menu.bat`** | **Host PC (optional)** | Cleanly removes the `HKCU\Software\Classes\*\shell\VoidBoxVT` context menu key. |
-| **`VoidBox.exe`** | **Inside Sandbox / `--vt-check`** | Standalone PyInstaller binary (no Python installation required). |
+| **`install_vt_context_menu.bat`** | **Host PC (installer / updater / remover)** | Opens the interactive checkbox setup dialog (`--setup-context-menu`). Use it to install, update stale paths after upgrades, toggle options on/off, or remove everything via **Remove All**. |
+| **`uninstall_vt_context_menu.bat`** | **Host PC (quick remover)** | One-click script that deletes all VoidBox right-click keys (`VoidBoxVT`, `VoidBoxSamples`, `VoidBoxOpenVT`) from `HKCU` without opening the UI. |
+| **`VoidBox.exe`** | **Inside Sandbox / Context Menu** | Standalone PyInstaller binary (no Python installation required). |
 
-### Right-Click Explorer Context Menu & VirusTotal Mini-Widget (Optional)
+## Explorer Context Menu & VirusTotal Mini-Widget
 
-Run **`install_vt_context_menu.bat`** (or open **`Settings -> Explorer Context Menu...`** inside VoidBox) to open the checkbox setup dialog for Windows Explorer file actions (folders are ignored; remove anytime via **Remove All** or **`uninstall_vt_context_menu.bat`**):
+Run **`install_vt_context_menu.bat`** (or open **`Settings -> Explorer Context Menu...`** inside VoidBox) to manage Windows Explorer right-click file actions (folders are ignored; HKCU only, no admin rights required).
 
-- **Check in VirusTotal (VoidBox):** Compact ring widget with synced Dark/OLED/Light themes, Drag & Drop, 10-minute local cache (soft-red `Re-scan` outline), streaming auto-upload up to 650 MB with percentage progress, `Pin` + orange taskbar `Notify`, `Flagged Only / All Engines` breakdown, `Copy SHA / Summary`, and `Send to VoidBox Samples`.
-- **Send to VoidBox Samples:** Copies selected files straight into `C:\SandboxShare\Samples` for Windows Sandbox detonation.
-- **Open VirusTotal (Upload Page):** Opens VirusTotal's web upload page in a clean standalone mini browser window.
-- On **Windows 11**, hold **`Shift + Right-Click`** on a file (or click *Show more options*) to see installed entries. Re-running the setup dialog automatically detects outdated paths and lets you update or toggle checkboxes anytime.
+> [!TIP]
+> **`install_vt_context_menu.bat` doubles as an updater and remover:** re-running it detects which entries are already installed, flags outdated paths (`[update available]`) after moving or upgrading VoidBox, and lets you toggle individual checkboxes or click **Remove All** anytime. On **Windows 11**, hold **`Shift + Right-Click`** on a file (or click *Show more options*) to see installed entries.
+
+### Available Right-Click Actions
+
+| Action | CLI Flag | What It Does |
+| :--- | :--- | :--- |
+| **Check in VirusTotal (VoidBox)** | `--vt-check "%1"` | Opens the compact detection-ring widget (up to 15 files; automatic retry on VirusTotal's 4 req/min public API limit). |
+| **Send to VoidBox Samples** | `--send-to-samples "%1"` | Copies selected file(s) straight into `C:\SandboxShare\Samples` (with collision-safe renaming) for Windows Sandbox detonation. |
+| **Open VirusTotal (Upload Page)** | `--open-vt-upload` | Opens the clean VirusTotal web upload page (`virustotal.com/gui/home/upload`) in an independent mini browser window. |
+
+### VirusTotal Mini-Widget Features
+
+| Feature | Details |
+| :--- | :--- |
+| **Compact-to-Expanded Layout** | Starts compact (`355x300`) with a smooth spinning ring and live elapsed timer while checking/uploading; automatically expands (`530x540`) with an AV engine breakdown table once results arrive. |
+| **Auto-Upload up to 650 MB** | Computes local SHA-256 first; if unknown on VT (`404`), streams files `<= 32 MB` directly or `32-650 MB` via `/api/v3/files/upload_url` with a live percentage ring (`0% -> 100%`). |
+| **10-Minute Local Cache + `Re-scan`** | Caches completed results in `%LOCALAPPDATA%\VoidBox\vt_cache.json` to save free API quota; when displaying cached data, highlights the **`Re-scan`** button with a soft-red border so you can force a fresh VT analysis in one click. |
+| **Flagged Only / All Engines** | Toggle the results table between detected threats only and all reporting AV engines, alongside file metadata (`size`, `type`, `First Seen`, `Last Analysis`). |
+| **Pin & Orange Taskbar Notify** | Top-right **`Pin`** keeps the window always on top; **`Notify`** triggers native Win32 `FlashWindowEx` orange taskbar flashing as soon as a queued scan completes (opt-in defaults available in `Settings`). |
+| **Drag & Drop + Quick Actions** | Drop any new file directly onto the open widget to scan it immediately. One-click buttons for **`Copy SHA`**, **`Copy Summary`**, **`Send to VoidBox Samples`**, **`Open VirusTotal`**, **`Upload Page`**, **`Bazaar`**, and **`Hybrid`**. |
+| **Synced Theme Selector** | Built-in **`Settings`** dialog lets you switch between **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes (synced with main VoidBox), configure your free VT API key (`Get Free Key`), and toggle auto-expand / Pin / Notify defaults. |
 
 ### Option 2: Run from Source (Python 3.10+)
 
@@ -122,8 +140,14 @@ python main.py --headless --target examples\benign_tests\benign_telemetry_probe.
 # Headless Win+R ClickFix analysis
 python main.py --headless --winr "powershell -NoP -W Hidden -enc ..." --timeout 45 --block-net
 
-# Compact VirusTotal / MalwareBazaar hash-check mini-window (files only, up to 5)
+# Open interactive Windows Explorer context menu setup / updater / remover
+python main.py --setup-context-menu
+
+# Compact VirusTotal mini-window (files only, up to 15)
 python main.py --vt-check C:\SandboxShare\Samples\sample.exe
+
+# Copy file(s) straight into C:\SandboxShare\Samples
+python main.py --send-to-samples C:\Downloads\suspect.exe
 
 # Build standalone VoidBox.exe locally
 pip install pyinstaller
@@ -136,11 +160,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.3.0-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.3.2-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.3.0-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.3.2-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests
@@ -160,7 +184,7 @@ VoidBox is built strictly for **defensive security research, malware triage, and
 - [x] **MITRE ATT&CK Mapping, External JSON/YAML Rules & Defanged IOCs** *(v1.1.0)*
 - [x] **YARA Rule Scanning & Driverless PCAP-Lite / TLS SNI Capture** *(v1.2.0)*
 - [x] **Multi-Theme UI (`Dark Legacy` / `Full Dark OLED` / `Light`)** *(v1.2.1)*
-- [x] **Clipboard Hijack Detector, External `allowlist.json`, Sandbox Decoys, Right-Click VirusTotal Checker & Sigstore Provenance** *(v1.3.0)*
+- [x] **Clipboard Hijack Detector, External `allowlist.json`, Sandbox Decoys, Interactive Explorer Context Menu & VirusTotal Mini-Widget, Sigstore Provenance** *(v1.3.0 - v1.3.2)*
 - [ ] **Dropped Files Quarantine & Cleaner GUI Tab for YARA / Network Hits** *(v1.4)*
 - [ ] **Interactive Behavior Map** -- visual mind-map of everything the sample spawned, created, edited, and contacted (Any.Run-style) *(v1.5)*
 
