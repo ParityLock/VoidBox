@@ -13,6 +13,8 @@ are ignored).
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -349,6 +351,41 @@ def filter_target_files(raw_paths: list[str], max_files: int = MAX_VT_CHECK_FILE
     return result
 
 
+def _flash_taskbar_orange(widget: QWidget) -> None:
+    """Flash the Windows taskbar icon orange until the user focuses the window."""
+    try:
+        QApplication.alert(widget, 0)
+    except Exception:
+        pass
+    if os.name != "nt":
+        return
+    try:
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("hwnd", wintypes.HWND),
+                ("dwFlags", wintypes.DWORD),
+                ("uCount", wintypes.UINT),
+                ("dwTimeout", wintypes.DWORD),
+            ]
+
+        # FLASHW_ALL (0x3) | FLASHW_TIMERNOFG (0xC) = flash caption + taskbar until foreground
+        info = FLASHWINFO(
+            ctypes.sizeof(FLASHWINFO),
+            wintypes.HWND(hwnd),
+            0x00000003 | 0x0000000C,
+            0,
+            0,
+        )
+        ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+    except Exception:
+        pass
+
+
 def _load_window_icon() -> Optional[QIcon]:
     candidates = [get_app_dir() / "assets" / "voidbox.ico"]
     meipass = get_meipass_dir()
@@ -516,12 +553,32 @@ class VirusTotalMiniWindow(QWidget):
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(8)
 
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(6)
+
         self.name_label = QLabel(self._filename)
-        self.name_label.setAlignment(Qt.AlignCenter)
+        self.name_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.name_label.setWordWrap(True)
         self.name_label.setStyleSheet("font-weight: 600; font-size: 10pt;")
         self.name_label.setToolTip(str(file_path))
-        root.addWidget(self.name_label)
+        top_bar.addWidget(self.name_label, 1)
+
+        self.btn_notify = QPushButton("Notify")
+        self.btn_notify.setProperty("compact", True)
+        self.btn_notify.setCheckable(True)
+        self.btn_notify.setChecked(False)
+        self.btn_notify.setToolTip("Flash taskbar orange when VirusTotal scan finishes")
+        top_bar.addWidget(self.btn_notify)
+
+        self.btn_pin = QPushButton("Pin")
+        self.btn_pin.setProperty("compact", True)
+        self.btn_pin.setCheckable(True)
+        self.btn_pin.setChecked(False)
+        self.btn_pin.setToolTip("Keep this window always on top")
+        self.btn_pin.toggled.connect(self._on_pin_toggled)
+        top_bar.addWidget(self.btn_pin)
+
+        root.addLayout(top_bar)
 
         ring_row = QHBoxLayout()
         ring_row.addStretch(1)
@@ -713,6 +770,8 @@ class VirusTotalMiniWindow(QWidget):
             self.ring.set_result("found", malicious=mal, total=total, label=f"{mal}/{total}")
             self.status_label.setText(f"SHA256: {self._sha256[:16]}... | {msg}")
             self._populate_results_table(detections, total)
+            if self.btn_notify.isChecked():
+                _flash_taskbar_orange(self)
         elif status == "no_key":
             self.setWindowTitle(f"{self._filename} - VirusTotal | Setup")
             self.ring.set_result("no_key", label="VT")
@@ -721,10 +780,21 @@ class VirusTotalMiniWindow(QWidget):
             self.setWindowTitle(f"{self._filename} - VirusTotal | Scanning")
             self.ring.set_result("loading", label="SCAN")
             self.status_label.setText("Uploaded! Still scanning -- click Open VirusTotal")
+            if self.btn_notify.isChecked():
+                _flash_taskbar_orange(self)
         else:
             self.setWindowTitle(f"{self._filename} - VirusTotal | {msg}")
             self.ring.set_result("error", label="ERR")
             self.status_label.setText(msg or "Lookup failed")
+            if self.btn_notify.isChecked():
+                _flash_taskbar_orange(self)
+
+    def _on_pin_toggled(self, pinned: bool) -> None:
+        was_visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(pinned))
+        if was_visible:
+            self.show()
+            self.raise_()
 
     def _open_site(self, key: str) -> None:
         url = self._urls.get(key)
