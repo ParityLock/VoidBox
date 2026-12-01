@@ -44,7 +44,8 @@ It arms all Win32 monitors and Windows Firewall blocks *before* target execution
 | **Memory Scanner & YARA Engine** | Pure-`ctypes` `VirtualQueryEx` / `ReadProcessMemory` IOC extractor plus a built-in pure-Python YARA-compatible engine (auto-accelerated by `yara-python` when installed) scanning targets, dropped staging executables, and extracted memory buffers against [`rules/yara/voidbox_builtin.yar`](rules/yara/voidbox_builtin.yar) and `%LOCALAPPDATA%\VoidBox\rules\yara\`. |
 | **Win+R (ClickFix) Pre-Flight Parser** | Statically strips `^` carets and backticks, decodes `-enc` / `FromBase64String` (UTF-16LE and UTF-8), extracts URLs and LOLBins prior to detonation, and runs the command inside the Job Object. |
 | **Self-Protect Kill-Switch** | Detects `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD` tampering, killer commands (`taskkill`), and protected file modifications; suspends via `NtSuspendProcess`, dumps memory, calls `TerminateJobObject`, and remediates HKCU policies. |
-| **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports structured JSON + Markdown reports with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
+| **Interactive Behavior Graph (`v1.4`)** | Built-in PyQt5 `QGraphicsView` **Behavior Map** tab plus a self-contained, zero-CDN offline **`behavior_graph.html`** report mapping `Target -> Processes -> Files / Registry / Network & TLS SNI / DNS / Clipboard -> YARA / Kill-Switch` with pan, zoom, draggable nodes, type filters, search, and a click-to-inspect sidebar. |
+| **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports **`Analysis_Report.md`**, `report.json`, and `behavior_graph.html` with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
 | **Explorer Context Menu & VT Mini-Widget** | Interactive checkbox installer (`install_vt_context_menu.bat` / `--setup-context-menu`) managing 3 file-only right-click actions (`Check in VirusTotal`, `Send to VoidBox Samples`, `Open VirusTotal Upload Page`) for up to 15 files at once. Includes synced **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes under `Settings -> Themes`. |
 
 ## Architecture
@@ -83,7 +84,7 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 2. Download `VoidBox-<version>-windows-x64.zip` from [Releases](https://github.com/ParityLock/VoidBox/releases) and extract it on your host.
 3. Double-click **`setup_and_launch_sandbox.bat`** on your host PC. It creates `C:\SandboxShare\Samples` and `C:\SandboxShare\Reports`, writes `Sandbox_Runner.wsb`, and boots Windows Sandbox with `VoidBox.exe` mounted read-only.
 4. Drop suspect files into **`C:\SandboxShare\Samples`** on your host -- they appear immediately at `Desktop\SandboxShare\Samples` inside the Sandbox.
-5. Select the sample inside VoidBox (or switch to **Win+R Command**), click **Start Analysis**, and collect reports (`AI_Analysis_Report.md`, `report.json`, `events.jsonl`, `capture_lite.pcap`) from **`C:\SandboxShare\Reports`** on your host.
+5. Select the sample inside VoidBox (or switch to **Win+R Command**), click **Start Analysis**, and collect reports (**`Analysis_Report.md`**, **`behavior_graph.html`**, `report.json`, `events.jsonl`, `capture_lite.pcap`) from **`C:\SandboxShare\Reports`** on your host.
 
 #### Release Archive Layout
 
@@ -167,11 +168,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.3.2-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.4.0-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.3.2-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.4.0-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests
@@ -192,8 +193,8 @@ VoidBox is built strictly for **defensive security research, malware triage, and
 - [x] **YARA Rule Scanning & Driverless PCAP-Lite / TLS SNI Capture** *(v1.2.0)*
 - [x] **Multi-Theme UI (`Dark Legacy` / `Full Dark OLED` / `Light`)** *(v1.2.1)*
 - [x] **Clipboard Hijack Detector, External `allowlist.json`, Sandbox Decoys, Interactive Explorer Context Menu & VirusTotal Mini-Widget, Sigstore Provenance** *(v1.3.0 - v1.3.2)*
-- [ ] **Dropped Files Quarantine & Cleaner GUI Tab for YARA / Network Hits** *(v1.4)*
-- [ ] **Interactive Behavior Map** -- visual mind-map of everything the sample spawned, created, edited, and contacted (Any.Run-style) *(v1.5)*
+- [x] **Interactive Behavior Graph** -- Any.Run-style `Behavior Map` GUI tab + self-contained offline `behavior_graph.html` + `Analysis_Report.md` *(v1.4.0)*
+- [ ] **Dropped Files Quarantine & Dedicated YARA / Network Summary Tab** *(v1.5)*
 
 ## License
 

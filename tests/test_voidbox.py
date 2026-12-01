@@ -230,7 +230,9 @@ class VoidBoxTestSuite(unittest.TestCase):
             "Expected dropped_note.txt in FileMonitor or SystemDiff",
         )
 
-        md_files = [Path(p) for p in summary.export_paths if p.endswith("AI_Analysis_Report.md")]
+        md_files = [Path(p) for p in summary.export_paths if p.endswith("Analysis_Report.md")]
+        html_files = [Path(p) for p in summary.export_paths if p.endswith("behavior_graph.html")]
+        self.assertTrue(html_files and html_files[0].is_file())
         json_files = [Path(p) for p in summary.export_paths if p.endswith("report.json")]
         self.assertTrue(md_files and md_files[0].is_file())
         self.assertTrue(json_files and json_files[0].is_file())
@@ -295,7 +297,9 @@ class VoidBoxTestSuite(unittest.TestCase):
         self.assertIn("DisableTaskMgr", summary.kill_switch.reason)
         self.assertEqual(summary.final_verdict, VerdictStatus.KILLED)
 
-        md_files = [Path(p) for p in summary.export_paths if p.endswith("AI_Analysis_Report.md")]
+        md_files = [Path(p) for p in summary.export_paths if p.endswith("Analysis_Report.md")]
+        html_files = [Path(p) for p in summary.export_paths if p.endswith("behavior_graph.html")]
+        self.assertTrue(html_files and html_files[0].is_file())
         self.assertTrue(md_files and md_files[0].is_file())
         md_text = md_files[0].read_text(encoding="utf-8")
         self.assertIn("[KILLED]", md_text)
@@ -1000,6 +1004,110 @@ class VoidBoxTestSuite(unittest.TestCase):
             self.assertEqual(set(dlg._checkboxes.keys()), {"VoidBoxVT", "VoidBoxSamples", "VoidBoxOpenVT"})
         finally:
             dlg.close()
+            app.processEvents()
+
+    def test_behavior_graph_model_html_and_gui_widget(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.core.behavior_graph import build_behavior_graph, build_behavior_graph_html
+        from voidbox.core.models import (
+            DnsQueryInfo,
+            HeuristicHit,
+            KillSwitchRecord,
+            NetworkConnInfo,
+            ProcessInfo,
+            SessionSummary,
+            TargetMetadata,
+            TargetMode,
+            TelemetryEvent,
+        )
+        from voidbox.gui.graph_view import BehaviorMapWidget
+
+        summary = SessionSummary(
+            session_id="voidbox_v14_graph",
+            started_iso="2026-12-01T21:00:00Z",
+            duration_ms=2500.0,
+            is_sandbox=True,
+            is_admin=True,
+            metadata=TargetMetadata(
+                mode=TargetMode.FILE,
+                display_name="dropper</script>.exe",
+                path=r"C:\SandboxShare\Samples\dropper.exe",
+            ),
+            final_verdict=VerdictStatus.KILLED,
+            final_score=140,
+            verdict_reason="Kill-Switch triggered on DisableTaskMgr",
+            heuristic_hits=[
+                HeuristicHit(
+                    rule_id="DANG_ENCODED_HIDDEN_PS",
+                    title="Hidden Encoded PowerShell",
+                    verdict_tier=VerdictStatus.DANGEROUS,
+                    score_delta=50,
+                    first_seen_ms=50.0,
+                    pid=2002,
+                    mitre_id="T1059.001",
+                )
+            ],
+            processes=[
+                ProcessInfo(pid=1001, ppid=0, name="dropper.exe", status="killed", spawned_ms=0.0),
+                ProcessInfo(pid=2002, ppid=1001, name="powershell.exe", status="killed", spawned_ms=45.0),
+            ],
+            connections=[
+                NetworkConnInfo(
+                    key="k1",
+                    pid=2002,
+                    process_name="powershell.exe",
+                    protocol="TCP",
+                    local_ip="10.0.0.5",
+                    local_port=52000,
+                    remote_ip="198.51.100.99",
+                    remote_port=443,
+                    domain="c2.evil.invalid",
+                    state="ESTABLISHED",
+                    blocked=True,
+                )
+            ],
+            dns_queries=[DnsQueryInfo(domain="c2.evil.invalid", record_type="A", resolved_ips=["198.51.100.99"], pid=2002)],
+            tls_sni_records=[{"sni": "tls-c2.evil.invalid", "remote_ip": "198.51.100.99", "remote_port": 443, "protocol": "TLS"}],
+            yara_matches=[{"rule_name": "VoidBox_PowerShell_DownloadCradle", "source_type": "file", "severity": "HIGH", "mitre_id": "T1059.001", "target": r"C:\Temp\stage2.ps1"}],
+            kill_switch=KillSwitchRecord(triggered=True, elapsed_ms=320.0, reason="DisableTaskMgr tampered", offending_pid=2002, action_taken="FREEZE_DUMP_AND_KILL"),
+            events=[
+                TelemetryEvent(
+                    event_id=1,
+                    timestamp_iso="2026-12-01T21:00:01Z",
+                    elapsed_ms=80.0,
+                    category=EventCategory.FILE,
+                    severity=Severity.HIGH,
+                    pid=2002,
+                    action="FILE_CREATED",
+                    target=r"C:\Temp\stage2.ps1",
+                    details={"path": r"C:\Temp\stage2.ps1", "dropped_exec": True},
+                )
+            ],
+        )
+
+        graph = build_behavior_graph(summary)
+        kinds = {n["kind"] for n in graph["nodes"]}
+        self.assertTrue({"target", "process", "file", "network", "dns", "yara", "killswitch"}.issubset(kinds))
+        self.assertGreaterEqual(len(graph["edges"]), 6)
+        self.assertIn("T1059.001", graph["mitre_ids"])
+
+        html = build_behavior_graph_html(summary)
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertIn("VoidBox Behavior Graph", html)
+        self.assertIn("tls-c2[.]evil[.]invalid", html)
+        self.assertIn("198[.]51[.]100[.]99", html)
+        # Ensure embedded JSON safely escaped </script>
+        self.assertNotIn("dropper</script>.exe", html)
+
+        app = QApplication.instance() or QApplication([])
+        widget = BehaviorMapWidget()
+        try:
+            widget.load_graph(graph)
+            self.assertEqual(len(widget._node_items), len(graph["nodes"]))
+        finally:
+            widget.close()
             app.processEvents()
 
 

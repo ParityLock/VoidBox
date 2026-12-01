@@ -589,28 +589,34 @@ def build_compact_ai_prompt(summary: SessionSummary, max_chars: int = 6000) -> s
 
     text = "\n".join(lines)
     if len(text) > max_chars:
-        text = text[: max_chars - 64].rstrip() + "\n... [truncated to stay clipboard-safe; see AI_Analysis_Report.md]"
+        text = text[: max_chars - 64].rstrip() + "\n... [truncated to stay clipboard-safe; see Analysis_Report.md]"
     return text
 
 
 def export_session_reports(summary: SessionSummary, roots: list[Path]) -> list[str]:
-    """Write AI_Analysis_Report.md and report.json under <root>/<session_id>/ for each root."""
+    """Write Analysis_Report.md, report.json, and behavior_graph.html under <root>/<session_id>/."""
+    from voidbox.core.behavior_graph import build_behavior_graph_html
+
     md_content = build_ai_markdown_report(summary)
     json_content = json.dumps(summary.to_dict(), indent=2, ensure_ascii=False)
+    html_content = build_behavior_graph_html(summary)
 
     written: list[str] = []
     for root in roots:
         try:
             session_dir = Path(root) / summary.session_id
             session_dir.mkdir(parents=True, exist_ok=True)
-            md_path = session_dir / "AI_Analysis_Report.md"
+            md_path = session_dir / "Analysis_Report.md"
             json_path = session_dir / "report.json"
+            html_path = session_dir / "behavior_graph.html"
 
             md_path.write_text(md_content, encoding="utf-8")
             json_path.write_text(json_content, encoding="utf-8")
+            html_path.write_text(html_content, encoding="utf-8")
 
             written.append(str(md_path))
             written.append(str(json_path))
+            written.append(str(html_path))
         except Exception:
             continue
     return written

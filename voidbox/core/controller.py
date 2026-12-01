@@ -1053,6 +1053,30 @@ class AnalysisController:
             self._stopped_event.set()
         return summary
 
+    def get_behavior_graph_data(self) -> Optional[dict[str, Any]]:
+        """Build behavior graph payload from the active or most recently completed session."""
+        from voidbox.core.behavior_graph import build_behavior_graph
+
+        with self._lock:
+            if not self._session_id and self._last_summary is None:
+                return None
+            summary = self._build_summary_locked(running_now=self._running) if self._running else (
+                self._last_summary or self._build_summary_locked(running_now=False)
+            )
+        return build_behavior_graph(summary)
+
+    def ensure_behavior_graph_html(self) -> Optional[str]:
+        """Return path to behavior_graph.html, exporting current session reports if needed."""
+        with self._lock:
+            for p in self._export_paths:
+                if p.endswith("behavior_graph.html") and Path(p).is_file():
+                    return p
+        written = self.save_report_now()
+        for p in written:
+            if p.endswith("behavior_graph.html") and Path(p).is_file():
+                return p
+        return None
+
     def get_session_snapshot(self) -> dict[str, Any]:
         """Return live state snapshot consumed every 100ms by VoidBoxMainWindow."""
         with self._lock:

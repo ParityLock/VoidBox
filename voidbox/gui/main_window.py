@@ -60,6 +60,7 @@ from voidbox.core.models import (
     VerdictTransition,
 )
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
+from voidbox.gui.graph_view import BehaviorMapWidget
 from voidbox.gui.theme import (
     SEVERITY_COLORS,
     THEME_LABELS,
@@ -311,9 +312,15 @@ class VoidBoxMainWindow(QMainWindow):
 
         self.telemetry_tabs = QTabWidget()
         self._configure_tab_widget(self.telemetry_tabs)
+        self.behavior_map = BehaviorMapWidget(
+            on_refresh_requested=self._refresh_behavior_map,
+            on_open_html_requested=self._on_open_html_graph_clicked,
+        )
         telemetry_pages = (
             (self._build_timeline_verdict_tab(), "Timeline && Verdict",
              "Live event timeline, verdict transitions and triggered heuristic rules"),
+            (self.behavior_map, "Behavior Map",
+             "Interactive Any.Run-style attack graph of processes, files, registry, network/SNI, and YARA hits"),
             (self._build_process_tree_tab(), "Processes",
              "Observed process hierarchy and target metadata"),
             (self._build_network_dns_tab(), "Network && DNS",
@@ -328,6 +335,7 @@ class VoidBoxMainWindow(QMainWindow):
         for page, title, tip in telemetry_pages:
             idx = self.telemetry_tabs.addTab(page, title)
             self.telemetry_tabs.setTabToolTip(idx, tip)
+        self.telemetry_tabs.currentChanged.connect(self._on_telemetry_tab_changed)
         results_layout.addWidget(self.telemetry_tabs, 1)
 
         self.main_splitter = QSplitter(Qt.Vertical)
@@ -565,6 +573,8 @@ class VoidBoxMainWindow(QMainWindow):
         save_theme_preference(theme_id)
         self.setStyleSheet(qss)
         self.verdict_banner.refresh_theme()
+        if hasattr(self, "behavior_map"):
+            self.behavior_map.refresh_theme()
         for tid, act in self._theme_actions.items():
             act.setChecked(tid == get_active_theme())
         try:
@@ -573,6 +583,32 @@ class VoidBoxMainWindow(QMainWindow):
             pass
         if self.statusBar() is not None:
             self.statusBar().showMessage(f"Theme applied: {THEME_LABELS.get(get_active_theme(), theme_id)}", 4000)
+
+    def _on_telemetry_tab_changed(self, index: int) -> None:
+        if hasattr(self, "behavior_map") and self.telemetry_tabs.widget(index) is self.behavior_map:
+            self._refresh_behavior_map()
+
+    def _refresh_behavior_map(self) -> None:
+        if not hasattr(self.controller, "get_behavior_graph_data"):
+            return
+        data = self.controller.get_behavior_graph_data()
+        if data is not None:
+            self.behavior_map.load_graph(data)
+
+    def _on_open_html_graph_clicked(self) -> None:
+        if not hasattr(self.controller, "ensure_behavior_graph_html"):
+            return
+        html_path = self.controller.ensure_behavior_graph_html()
+        if html_path and Path(html_path).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(html_path))
+            if self.statusBar() is not None:
+                self.statusBar().showMessage(f"Opened interactive graph: {html_path}", 4000)
+        else:
+            QMessageBox.information(
+                self,
+                "No Session Graph Yet",
+                "Run an analysis session first to generate behavior_graph.html.",
+            )
 
     def _build_file_target_tab(self) -> QWidget:
         tab = QWidget()

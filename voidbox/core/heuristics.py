@@ -1034,7 +1034,17 @@ class HeuristicEngine:
         )
 
         if details.get("tamper_target") == "voidbox_files" or (
-            any(tok in path_lower for tok in ("voidbox_reports", "ai_analysis_report.md", "voidbox.exe", "\\voidbox\\"))
+            any(
+                tok in path_lower
+                for tok in (
+                    "voidbox_reports",
+                    "analysis_report.md",
+                    "ai_analysis_report.md",
+                    "behavior_graph.html",
+                    "voidbox.exe",
+                    "\\voidbox\\",
+                )
+            )
             and is_write_op
         ):
             self._record_rule_locked(

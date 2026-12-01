@@ -59,7 +59,7 @@ _DROPPED_EXEC_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 _KNOWN_REPORT_FILENAMES: frozenset[str] = frozenset(
-    {"events.jsonl", "ai_analysis_report.md", "report.json"}
+    {"events.jsonl", "analysis_report.md", "ai_analysis_report.md", "report.json", "behavior_graph.html"}
 )
 
 _TAMPER_PROTECTED_EXTENSIONS: frozenset[str] = frozenset({".py", ".exe"})

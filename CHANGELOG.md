@@ -2,6 +2,15 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.4.0] - 2026-12-01
+
+### Added
+- **Interactive Behavior Graph (`voidbox/core/behavior_graph.py`, `behavior_graph.html`)**: Exports a self-contained, zero-CDN offline interactive HTML attack graph (`Target -> Process Tree -> Files / Registry / Network & TLS SNI / DNS / Clipboard -> YARA / Kill-Switch`) with smooth Bezier edges, pan & zoom, draggable nodes, type filters, search, Dark/OLED/Light toggle, and a click-to-inspect telemetry sidebar.
+- **Native GUI `Behavior Map` Tab (`voidbox/gui/graph_view.py`)**: Interactive PyQt5 `QGraphicsView` attack map directly inside VoidBox with wheel zoom, draggable nodes, search filter, detail inspector, theme syncing, and a one-click **`Open HTML Graph`** button.
+
+### Changed
+- **Report Filename**: Renamed exported Markdown report from `AI_Analysis_Report.md` to **`Analysis_Report.md`** across the exporter, tamper-protection watchdogs, tests, and documentation.
+
 ## [1.3.2] - 2026-12-01
 
 ### Added & Improved
