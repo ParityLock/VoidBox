@@ -1145,6 +1145,31 @@ class VoidBoxTestSuite(unittest.TestCase):
             widget.close()
             app.processEvents()
 
+    def test_update_checker_semver_and_gui_actions(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.core.controller import AnalysisController
+        from voidbox.core.update_checker import is_newer_version, parse_semver
+        from voidbox.gui.main_window import VoidBoxMainWindow
+
+        self.assertEqual(parse_semver("v1.5.0"), (1, 5, 0))
+        self.assertEqual(parse_semver("1.4"), (1, 4, 0))
+        self.assertTrue(is_newer_version("v1.5.0", "1.4.1"))
+        self.assertTrue(is_newer_version("v1.4.2", "1.4.1"))
+        self.assertFalse(is_newer_version("v1.4.1", "1.4.1"))
+        self.assertFalse(is_newer_version("v1.3.2", "1.4.1"))
+
+        app = QApplication.instance() or QApplication([])
+        win = VoidBoxMainWindow(AnalysisController())
+        try:
+            self.assertIsNotNone(win.act_check_updates)
+            self.assertTrue(win.act_auto_update_check.isCheckable())
+            self.assertTrue(win.act_update_sound.isCheckable())
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

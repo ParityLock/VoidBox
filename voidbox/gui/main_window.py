@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Optional
 
-from PyQt5.QtCore import Qt, QTimer, QUrl
+from PyQt5.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFontMetrics, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -178,6 +179,8 @@ def _format_metadata_text(metadata: Optional[TargetMetadata]) -> str:
 class VoidBoxMainWindow(QMainWindow):
     """Primary dark cybersecurity GUI for controlling VoidBox and viewing live telemetry."""
 
+    _update_check_done = pyqtSignal(dict, bool)
+
     def __init__(self, controller: Any, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.controller = controller
@@ -218,6 +221,10 @@ class VoidBoxMainWindow(QMainWindow):
         self._poll_timer.setInterval(100)
         self._poll_timer.timeout.connect(self._on_poll_tick)
         self._poll_timer.start()
+
+        self._update_check_done.connect(self._on_update_check_done)
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and self._load_ui_bool("check_updates_on_startup", True):
+            QTimer.singleShot(1500, lambda: self._start_update_check(manual=False))
 
         self._on_poll_tick()
 
@@ -602,14 +609,112 @@ class VoidBoxMainWindow(QMainWindow):
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
         act_ctx.triggered.connect(self._on_context_menu_setup_clicked)
 
+        settings_menu.addSeparator()
+        self.act_check_updates = settings_menu.addAction("Check for Updates...")
+        self.act_check_updates.setStatusTip("Check GitHub Releases for a newer VoidBox version")
+        self.act_check_updates.triggered.connect(lambda: self._start_update_check(manual=True))
+
+        self.act_auto_update_check = settings_menu.addAction("Check for Updates on Startup")
+        self.act_auto_update_check.setCheckable(True)
+        self.act_auto_update_check.setChecked(self._load_ui_bool("check_updates_on_startup", True))
+        self.act_auto_update_check.setStatusTip("Automatically check GitHub Releases once when VoidBox starts")
+        self.act_auto_update_check.toggled.connect(
+            lambda checked: self._save_ui_bool("check_updates_on_startup", checked)
+        )
+
+        self.act_update_sound = settings_menu.addAction("Update Notification Sound")
+        self.act_update_sound.setCheckable(True)
+        self.act_update_sound.setChecked(self._load_ui_bool("update_notification_sound", True))
+        self.act_update_sound.setStatusTip("Play a subtle system sound when a new VoidBox update is found")
+        self.act_update_sound.toggled.connect(
+            lambda checked: self._save_ui_bool("update_notification_sound", checked)
+        )
+
     @staticmethod
-    def _load_show_vt_buttons() -> bool:
+    def _load_ui_bool(key: str, default: bool = True) -> bool:
         try:
             from voidbox.gui.vt_widget import _load_ui_settings
 
-            return bool(_load_ui_settings().get("show_vt_quick_buttons", True))
+            return bool(_load_ui_settings().get(key, default))
         except Exception:
-            return True
+            return default
+
+    @staticmethod
+    def _save_ui_bool(key: str, value: bool) -> None:
+        try:
+            from voidbox.gui.vt_widget import _save_ui_settings
+
+            _save_ui_settings({key: bool(value)})
+        except Exception:
+            pass
+
+    @classmethod
+    def _load_show_vt_buttons(cls) -> bool:
+        return cls._load_ui_bool("show_vt_quick_buttons", True)
+
+    def _start_update_check(self, manual: bool = False) -> None:
+        if manual and self.statusBar() is not None:
+            self.statusBar().showMessage("Checking GitHub Releases for updates...", 4000)
+
+        def _worker() -> None:
+            from voidbox import __version__
+            from voidbox.core.update_checker import check_latest_github_release
+
+            res = check_latest_github_release(__version__)
+            self._update_check_done.emit(res, manual)
+
+        threading.Thread(target=_worker, name="VoidBox-UpdateCheck", daemon=True).start()
+
+    def _on_update_check_done(self, res: dict[str, Any], manual: bool) -> None:
+        status = str(res.get("status", "error"))
+        current = str(res.get("current", ""))
+        latest = str(res.get("latest", ""))
+        url = str(res.get("url", "https://github.com/ParityLock/VoidBox/releases"))
+
+        if status == "update_available":
+            if self.statusBar() is not None:
+                self.statusBar().showMessage(f"Update available: VoidBox {latest}", 8000)
+            if self._load_ui_bool("update_notification_sound", True):
+                try:
+                    import winsound
+
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                except Exception:
+                    pass
+            box = QMessageBox(self)
+            box.setWindowTitle("VoidBox Update Available")
+            box.setIcon(QMessageBox.Information)
+            box.setText(f"VoidBox {latest} is available (current: v{current.lstrip('v')}).")
+            notes = str(res.get("notes") or "").strip()
+            if notes:
+                box.setInformativeText(notes[:420])
+            open_btn = box.addButton("Open Release Page", QMessageBox.AcceptRole)
+            box.addButton("Later", QMessageBox.RejectRole)
+            box.exec_()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl(url))
+            return
+
+        if not manual:
+            return
+
+        if status == "up_to_date":
+            if self.statusBar() is not None:
+                self.statusBar().showMessage(f"VoidBox v{current.lstrip('v')} is up to date.", 5000)
+            QMessageBox.information(
+                self,
+                "No Updates Available",
+                f"You are already running the latest version of VoidBox (v{current.lstrip('v')}).",
+            )
+        else:
+            err = str(res.get("error") or "Unable to reach GitHub API")
+            if self.statusBar() is not None:
+                self.statusBar().showMessage(f"Update check failed: {err}", 5000)
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                f"Could not check GitHub Releases:\n{err}\n\nYou can check manually at:\n{url}",
+            )
 
     def _on_toggle_vt_buttons(self, visible: bool) -> None:
         self.btn_vt_scan.setVisible(bool(visible))
