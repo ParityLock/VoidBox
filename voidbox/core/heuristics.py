@@ -335,6 +335,16 @@ RULES_CATALOG: list[HeuristicRule] = [
         mitre_id="T1115",
         mitre_tactic="Collection",
     ),
+    HeuristicRule(
+        rule_id="SUSP_ZIP_BOMB",
+        title="Potential Zip Bomb / Archive Flood Detected",
+        verdict_tier=VerdictStatus.SUSPICIOUS,
+        score_delta=40,
+        description="Archive central directory declares extreme compression ratio, >2 GB unpacked size, or nested zip-bomb layout.",
+        example="42.zip or archive with >100:1 compression ratio.",
+        mitre_id="T1499",
+        mitre_tactic="Impact",
+    ),
 ]
 
 _RULES_BY_ID: dict[str, HeuristicRule] = {rule.rule_id: rule for rule in RULES_CATALOG}
@@ -1096,6 +1106,16 @@ class HeuristicEngine:
                     pid=pid,
                     emit_queue=emit_queue,
                 )
+
+        if action_up == "ZIP_BOMB_SUSPECTED":
+            self._record_rule_locked(
+                "SUSP_ZIP_BOMB",
+                evidence=event.summary or path or "Zip bomb headers detected",
+                elapsed_ms=elapsed_ms,
+                pid=pid,
+                emit_queue=emit_queue,
+            )
+            return
 
         if action_up in ("RANSOMWARE_BURST", "FILE_BURST"):
             self._record_rule_locked(

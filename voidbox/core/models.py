@@ -100,6 +100,9 @@ class TargetConfig(_SerializableMixin):
     tamper_action: TamperAction = TamperAction.FREEZE_DUMP_KILL
     auto_dump_on_stop: bool = True
     custom_export_dir: str = ""
+    zip_bomb_guard_enabled: bool = True
+    auto_kill_on_ransomware: bool = False
+    auto_kill_on_malicious: bool = False
 
 
 @dataclass

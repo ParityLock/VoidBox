@@ -42,6 +42,7 @@ from voidbox.core.target_launcher import (
     launch_suspended_in_job,
 )
 from voidbox.core.yara_engine import YaraEngine
+from voidbox.core.zip_guard import inspect_zip_bomb
 from voidbox.core.win32_native import (
     JobObjectManager,
     close_handle,
@@ -222,6 +223,7 @@ class AnalysisController:
             self.event_bus.reset()
             self.heuristics.reset()
             self.event_bus.subscribe(self.heuristics.evaluate_event)
+            self.event_bus.subscribe(self._on_protection_event)
 
             self._export_roots = resolve_export_roots(config.custom_export_dir)
             self._session_dirs = [root / session_id for root in self._export_roots]
@@ -402,6 +404,17 @@ class AnalysisController:
 
             if config.mode == TargetMode.FILE and config.file_path.strip():
                 self._scan_dropped_file_yara(config.file_path.strip())
+                if config.zip_bomb_guard_enabled:
+                    zb = inspect_zip_bomb(config.file_path.strip())
+                    if zb is not None:
+                        self.event_bus.emit(
+                            EventCategory.FILE,
+                            Severity.HIGH,
+                            "ZIP_BOMB_SUSPECTED",
+                            f"Potential zip bomb detected ({zb['summary']})",
+                            target=config.file_path.strip(),
+                            details=zb,
+                        )
 
             return True, f"Session {session_id} started (Root PID {pid})."
         except Exception as exc:
@@ -421,6 +434,7 @@ class AnalysisController:
             except Exception:
                 pass
             self._job_mgr = None
+        self.event_bus.unsubscribe(self._on_protection_event)
         self.event_bus.unsubscribe(self.heuristics.evaluate_event)
         self.event_bus.close_log_files()
         with self._lock:
@@ -772,6 +786,47 @@ class AnalysisController:
 
         threading.Thread(target=_worker, name="VoidBox-YaraScan", daemon=True).start()
 
+    def _on_protection_event(self, event: Any) -> None:
+        """Enforce SandboxShare flood protection and opt-in Auto-Kill rules."""
+        with self._lock:
+            if not self._running or self._stopping or self._tamper_handled:
+                return
+            cfg = self._config
+        if cfg is None:
+            return
+
+        action_up = str(getattr(event, "action", "") or "").upper()
+        cat = getattr(event, "category", None)
+        target_low = str(getattr(event, "target", "") or "").lower()
+
+        if cat == EventCategory.FILE and action_up in ("FILE_BURST", "RANSOMWARE_BURST"):
+            is_share_flood = "sandboxshare" in target_low
+            if (is_share_flood and cfg.self_protect_enabled) or cfg.auto_kill_on_ransomware:
+                reason = (
+                    f"SandboxShare flood guard triggered: {event.summary}"
+                    if is_share_flood
+                    else f"Auto-Kill (Ransomware/File Burst): {event.summary}"
+                )
+                threading.Thread(
+                    target=self._handle_tamper_trigger,
+                    args=(reason, getattr(event, "pid", None)),
+                    name="VoidBox-AutoKill",
+                    daemon=True,
+                ).start()
+                return
+
+        if cfg.auto_kill_on_malicious and cat == EventCategory.VERDICT:
+            details = getattr(event, "details", {}) or {}
+            to_status = str(details.get("to_status") or "").upper()
+            if to_status == "DANGEROUS":
+                reason = f"Auto-Kill (Malicious Verdict reached): {event.summary}"
+                threading.Thread(
+                    target=self._handle_tamper_trigger,
+                    args=(reason, getattr(event, "pid", None)),
+                    name="VoidBox-AutoKill",
+                    daemon=True,
+                ).start()
+
     def _handle_tamper_trigger(self, reason: str, offending_pid: Optional[int]) -> None:
         with self._lock:
             if self._tamper_handled or not self._running:
@@ -1011,6 +1066,7 @@ class AnalysisController:
         final_dns = self._network_mon.get_dns_queries() if self._network_mon else []
 
         self._stop_monitors()
+        self.event_bus.unsubscribe(self._on_protection_event)
         self.event_bus.unsubscribe(self.heuristics.evaluate_event)
 
         try:

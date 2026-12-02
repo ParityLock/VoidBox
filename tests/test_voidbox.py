@@ -1170,6 +1170,54 @@ class VoidBoxTestSuite(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_zip_bomb_detector_and_autokill_settings(self) -> None:
+        import zipfile
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.core.controller import AnalysisController
+        from voidbox.core.zip_guard import inspect_zip_bomb
+        from voidbox.gui.main_window import VoidBoxMainWindow
+
+        base = Path(self._temp_dir.name) / "zip_guard_test"
+        base.mkdir(parents=True, exist_ok=True)
+
+        # Normal small zip should return None
+        clean_zip = base / "normal.zip"
+        with zipfile.ZipFile(clean_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("hello.txt", "benign normal content")
+        self.assertIsNone(inspect_zip_bomb(clean_zip))
+
+        # High-ratio synthetic bomb (~60 MB of zeros compresses to ~60 KB -> ~1000:1)
+        bomb_zip = base / "synth_bomb.zip"
+        with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("zeros.bin", b"\x00" * (60 * 1024 * 1024))
+        finding = inspect_zip_bomb(bomb_zip)
+        self.assertIsNotNone(finding)
+        assert finding is not None
+        self.assertGreaterEqual(finding["compression_ratio"], 100.0)
+
+        # Verify heuristic rule triggers on ZIP_BOMB_SUSPECTED
+        bus = EventBus()
+        engine = HeuristicEngine(bus)
+        engine.set_initial_running_good(0.0)
+        ev = bus.emit(EventCategory.FILE, Severity.HIGH, "ZIP_BOMB_SUSPECTED", finding["summary"], target=str(bomb_zip))
+        engine.evaluate_event(ev)
+        hits = {h.rule_id for h in engine.get_hits()}
+        self.assertIn("SUSP_ZIP_BOMB", hits)
+
+        # Verify Settings -> Protection Rules toggles exist
+        app = QApplication.instance() or QApplication([])
+        win = VoidBoxMainWindow(AnalysisController())
+        try:
+            self.assertTrue(win.act_zip_bomb_guard.isCheckable())
+            self.assertTrue(win.act_autokill_ransomware.isCheckable())
+            self.assertTrue(win.act_autokill_malicious.isCheckable())
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

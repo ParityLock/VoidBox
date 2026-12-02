@@ -2,6 +2,12 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.4.3] - 2026-12-02
+
+### Added
+- **Static Zip-Bomb Pre-Launch Guard (`voidbox/core/zip_guard.py`)**: Inspects ZIP central-directory headers before launch (zero decompression) to warn against high-ratio compression bombs (>100:1), >2 GB unpacked declarations, >5,000 entries, or nested `.zip` bombs (`42.zip`), advising against host execution. Toggleable via `Settings -> Protection Rules -> Zip-Bomb Pre-Launch Guard` and logged as `SUSP_ZIP_BOMB` (`T1499`).
+- **SandboxShare Flood Guard & Opt-in Auto-Kill (`Settings -> Protection Rules`)**: Automatically engages the Kill-Switch if a target floods `SandboxShare`, plus optional pre-configured toggles **`Auto-Kill All Target Processes on Ransomware / Flood`** and **`Auto-Kill All Target Processes on Malicious Verdict`** to freeze, dump, and terminate the entire target Job Object tree immediately.
+
 ## [1.4.2] - 2026-12-02
 
 ### Added & Improved

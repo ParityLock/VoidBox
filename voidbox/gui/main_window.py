@@ -604,6 +604,35 @@ class VoidBoxMainWindow(QMainWindow):
         self.act_show_vt_buttons.setStatusTip("Show or hide VT API Scan and VT Web buttons in Quick Actions")
         self.act_show_vt_buttons.toggled.connect(self._on_toggle_vt_buttons)
 
+        prot_menu = settings_menu.addMenu("Protection Rules")
+        self.act_zip_bomb_guard = prot_menu.addAction("Zip-Bomb Pre-Launch Guard")
+        self.act_zip_bomb_guard.setCheckable(True)
+        self.act_zip_bomb_guard.setChecked(self._load_ui_bool("zip_bomb_guard_enabled", True))
+        self.act_zip_bomb_guard.setStatusTip("Inspect ZIP archive headers before launch and warn on possible zip bombs")
+        self.act_zip_bomb_guard.toggled.connect(
+            lambda checked: self._save_ui_bool("zip_bomb_guard_enabled", checked)
+        )
+
+        self.act_autokill_ransomware = prot_menu.addAction("Auto-Kill All Target Processes on Ransomware / Flood")
+        self.act_autokill_ransomware.setCheckable(True)
+        self.act_autokill_ransomware.setChecked(self._load_ui_bool("auto_kill_on_ransomware", False))
+        self.act_autokill_ransomware.setStatusTip(
+            "Automatically freeze, dump, and kill the entire target process tree on rapid file-encryption/flood bursts"
+        )
+        self.act_autokill_ransomware.toggled.connect(
+            lambda checked: self._save_ui_bool("auto_kill_on_ransomware", checked)
+        )
+
+        self.act_autokill_malicious = prot_menu.addAction("Auto-Kill All Target Processes on Malicious Verdict")
+        self.act_autokill_malicious.setCheckable(True)
+        self.act_autokill_malicious.setChecked(self._load_ui_bool("auto_kill_on_malicious", False))
+        self.act_autokill_malicious.setStatusTip(
+            "Automatically freeze, dump, and kill the entire target process tree as soon as verdict reaches MALICIOUS"
+        )
+        self.act_autokill_malicious.toggled.connect(
+            lambda checked: self._save_ui_bool("auto_kill_on_malicious", checked)
+        )
+
         settings_menu.addSeparator()
         act_ctx = settings_menu.addAction("Explorer Context Menu...")
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
@@ -1321,6 +1350,9 @@ class VoidBoxMainWindow(QMainWindow):
                 strict_sandbox_net_lockdown=self.chk_strict_lockdown.isChecked(),
                 self_protect_enabled=self.chk_self_protect.isChecked(),
                 tamper_action=tamper_action,
+                zip_bomb_guard_enabled=self.act_zip_bomb_guard.isChecked(),
+                auto_kill_on_ransomware=self.act_autokill_ransomware.isChecked(),
+                auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
             )
 
         winr_cmd = self.winr_panel.get_command().strip()
@@ -1339,6 +1371,9 @@ class VoidBoxMainWindow(QMainWindow):
             strict_sandbox_net_lockdown=self.chk_strict_lockdown.isChecked(),
             self_protect_enabled=self.chk_self_protect.isChecked(),
             tamper_action=tamper_action,
+            zip_bomb_guard_enabled=self.act_zip_bomb_guard.isChecked(),
+            auto_kill_on_ransomware=self.act_autokill_ransomware.isChecked(),
+            auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
         )
 
     def _clear_session_views(self) -> None:
@@ -1374,6 +1409,33 @@ class VoidBoxMainWindow(QMainWindow):
         config = self._build_target_config()
         if config is None:
             return
+
+        if config.mode == TargetMode.FILE and config.zip_bomb_guard_enabled and config.file_path.strip():
+            from voidbox.core.zip_guard import inspect_zip_bomb
+
+            zb = inspect_zip_bomb(config.file_path.strip())
+            if zb is not None:
+                box = QMessageBox(self)
+                box.setWindowTitle("Possible Zip Bomb Detected")
+                box.setIcon(QMessageBox.Warning)
+                box.setText(
+                    f"Possible zip bomb detected in '{zb['filename']}'.\n"
+                    "Do NOT launch this on your main host PC -- analyze it only inside Windows Sandbox."
+                )
+                box.setInformativeText(
+                    f"Details: {zb['summary']}\n"
+                    f"Archive size: {zb['archive_size_bytes']:,} bytes | "
+                    f"Declared unpacked: {zb['uncompressed_bytes']:,} bytes | "
+                    f"Entries: {zb['entry_count']:,} | Ratio: {zb['compression_ratio']}:1"
+                )
+                cancel_btn = box.addButton("Cancel (Recommended)", QMessageBox.RejectRole)
+                run_btn = box.addButton("Run Anyway", QMessageBox.DestructiveRole)
+                box.setDefaultButton(cancel_btn)
+                box.exec_()
+                if box.clickedButton() is not run_btn:
+                    if self.statusBar() is not None:
+                        self.statusBar().showMessage("Launch cancelled by Zip-Bomb Guard.", 5000)
+                    return
 
         if config.mode == TargetMode.WIN_R:
             self.winr_panel.analyze_command()
