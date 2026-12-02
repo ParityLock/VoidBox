@@ -2,6 +2,12 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.4.2] - 2026-12-02
+
+### Added & Improved
+- **Read-Only GitHub Release Update Checker (`voidbox/core/update_checker.py`)**: Checks `releases/latest` in the background on startup (opt-out via `Settings -> Check for Updates on Startup`), notifies with an **`Open Release Page`** button (zero auto-download/auto-exec), plus manual **`Settings -> Check for Updates...`** and **`Settings -> Update Notification Sound`** toggle.
+- **Cleaner Behavior Graph Attribution**: Detached unattributed `OS DNS Cache` nodes from the target root, labeled ephemeral `<15 ms` IOCP children as `PID <id> (ephemeral) | short-lived / exited before query`, and expanded host DNS exclusions in `rules/allowlist.json`.
+
 ## [1.4.1] - 2026-12-02
 
 ### Added & Improved
