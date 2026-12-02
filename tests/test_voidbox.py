@@ -210,6 +210,14 @@ class VoidBoxTestSuite(unittest.TestCase):
             dumps = controller.dump_memory_now()
             all_urls = [u for d in dumps for u in d.urls]
             self.assertIn("http://voidbox-test-marker.invalid/beacon", all_urls)
+
+            # Give IOCP ProcessMonitor a moment on busy CI runners to resolve child cmd.exe name
+            cmd_deadline = time.time() + 2.5
+            while time.time() < cmd_deadline:
+                live_procs = controller.get_session_snapshot().get("processes") or []
+                if any((p.name or "").lower() == "cmd.exe" for p in live_procs):
+                    break
+                time.sleep(0.05)
         finally:
             summary = controller.stop_session(terminate_target=True, reason="Test complete")
 
