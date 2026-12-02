@@ -23,8 +23,35 @@
 It arms all Win32 monitors and Windows Firewall blocks *before* target execution begins (`CreateProcessW(CREATE_SUSPENDED)` + Win32 Job Object IOCP), detects ransomware file bursts, crypto-clipper clipboard hijacking, registry persistence, and C2 network activity, scores behavior against **MITRE ATT&CK** heuristics and **YARA** rules, protects itself and Task Manager via an active Kill-Switch, and mirrors locked `events.jsonl`, `report.json`, Markdown triage reports, and Wireshark-compatible `capture_lite.pcap` back to the host via `C:\SandboxShare\Reports`.
 
 <p align="center">
-  <img src="assets/screenshots/main_window.png" alt="VoidBox Windows Sandbox Malware Analyzer GUI" width="100%" />
+  <img src="assets/screenshots/voidbox_showcase.webp" alt="VoidBox v1.5 Showcase -- Timeline, Interactive Behavior Map, and Detections & Quarantine" width="100%" />
 </p>
+
+<details>
+<summary><strong>Browse individual full-resolution screenshots</strong> (Main Analyzer, Behavior Map, Detections &amp; Quarantine, VirusTotal Mini-Widget)</summary>
+<br />
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Main Analyzer &amp; Live Verdict</strong><br />
+      <img src="assets/screenshots/main_window.png" alt="VoidBox Main Window" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Interactive Behavior Map</strong><br />
+      <img src="assets/screenshots/behavior_map.png" alt="VoidBox Interactive Behavior Map" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Detections &amp; Quarantine (YARA / SNI / FakeNet)</strong><br />
+      <img src="assets/screenshots/detections_quarantine.png" alt="VoidBox Detections and Quarantine" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Right-Click VirusTotal Mini-Widget</strong><br />
+      <img src="assets/screenshots/vt_mini_widget.png" alt="VoidBox VirusTotal Mini-Widget" width="68%" />
+    </td>
+  </tr>
+</table>
+</details>
 
 ## Typical Use Cases
 
@@ -44,7 +71,10 @@ It arms all Win32 monitors and Windows Firewall blocks *before* target execution
 | **Memory Scanner & YARA Engine** | Pure-`ctypes` `VirtualQueryEx` / `ReadProcessMemory` IOC extractor plus a built-in pure-Python YARA-compatible engine (auto-accelerated by `yara-python` when installed) scanning targets, dropped staging executables, and extracted memory buffers against [`rules/yara/voidbox_builtin.yar`](rules/yara/voidbox_builtin.yar) and `%LOCALAPPDATA%\VoidBox\rules\yara\`. |
 | **Win+R (ClickFix) Pre-Flight Parser** | Statically strips `^` carets and backticks, decodes `-enc` / `FromBase64String` (UTF-16LE and UTF-8), extracts URLs and LOLBins prior to detonation, and runs the command inside the Job Object. |
 | **Self-Protect Kill-Switch** | Detects `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD` tampering, killer commands (`taskkill`), and protected file modifications; suspends via `NtSuspendProcess`, dumps memory, calls `TerminateJobObject`, and remediates HKCU policies. |
-| **Interactive Behavior Graph (`v1.4`)** | Built-in PyQt5 `QGraphicsView` **Behavior Map** tab plus a self-contained, zero-CDN offline **`behavior_graph.html`** report mapping `Target -> Processes -> Files / Registry / Network & TLS SNI / DNS / Clipboard -> YARA / Kill-Switch` with pan, zoom, draggable nodes, type filters, search, and a click-to-inspect sidebar. |
+| **Interactive Behavior Graph (`v1.4`)** | Built-in PyQt5 `QGraphicsView` **Behavior Map** tab (with real-time incremental updates and `Reset Zoom`) plus a self-contained, zero-CDN offline **`behavior_graph.html`** report mapping `Target -> Processes -> Files / Registry / Network & TLS SNI / FakeNet / DNS / Clipboard -> YARA / Kill-Switch`. |
+| **Dropped Files Quarantine & Deep PE (`v1.5`)** | Automatically captures dropped executables/scripts as `<name><ext>.quarantine` + `manifest.json` + password-protected `quarantine_infected.zip` (password: `infected`) and runs a pure-Python PE static inspector (sections, Shannon entropy, RWX sections, packer markers, categorized imports). |
+| **Persistence, FakeNet & Protection Rules (`v1.5`)** | Monitors `System32\Tasks` XML jobs (`T1053.005`) and WMI Event `5861` (`T1546.003`); includes opt-in **Simulated Fake Internet (INetSim-Lite)** decoy proxy with live **`[FAKE NET: FOOLED N]`** feedback, static **Zip-Bomb Pre-Launch Guard**, `SandboxShare` flood guard, and opt-in **Auto-Kill** rules under `Settings -> Protection Rules`. |
+| **Detections Tab, Replay & Rules Editor (`v1.5`)** | Dedicated **`Detections`** tab (YARA matches, TLS SNI / FakeNet intercepts, quarantined files with one-click VT scan), **`File -> Open Previous Report...`** (`report.json` replay), in-app **`Tools -> Rules & Allowlist Editor...`** with live reload, and read-only GitHub Release **Update Checker** (`Settings -> Check for Updates...`). |
 | **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports **`Analysis_Report.md`**, `report.json`, and `behavior_graph.html` with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
 | **Explorer Context Menu & VT Mini-Widget** | Interactive checkbox installer (`install_vt_context_menu.bat` / `--setup-context-menu`) managing 3 file-only right-click actions (`Check in VirusTotal`, `Send to VoidBox Samples`, `Open VirusTotal Upload Page`) for up to 15 files at once. Includes synced **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes under `Settings -> Themes`. |
 
@@ -168,11 +198,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.4.2-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.5.0-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.4.2-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.5.0-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests
@@ -181,7 +211,7 @@ python build_exe.py --no-sign
 python -m unittest discover -s tests -v
 ```
 
-A benign verification script is also included in [`examples/benign_tests/benign_telemetry_probe.py`](examples/benign_tests/benign_telemetry_probe.py), and a sample exported report is in [`examples/sample_ai_report.md`](examples/sample_ai_report.md).
+Harmless verification and demo probes are included in [`examples/benign_tests/benign_telemetry_probe.py`](examples/benign_tests/benign_telemetry_probe.py) and [`examples/benign_tests/showcase_simulator.py`](examples/benign_tests/showcase_simulator.py), and a sample exported report is in [`examples/sample_ai_report.md`](examples/sample_ai_report.md).
 
 ## Security Disclaimer
 
@@ -193,8 +223,10 @@ VoidBox is built strictly for **defensive security research, malware triage, and
 - [x] **YARA Rule Scanning & Driverless PCAP-Lite / TLS SNI Capture** *(v1.2.0)*
 - [x] **Multi-Theme UI (`Dark Legacy` / `Full Dark OLED` / `Light`)** *(v1.2.1)*
 - [x] **Clipboard Hijack Detector, External `allowlist.json`, Sandbox Decoys, Interactive Explorer Context Menu & VirusTotal Mini-Widget, Sigstore Provenance** *(v1.3.0 - v1.3.2)*
-- [x] **Interactive Behavior Graph** -- Any.Run-style `Behavior Map` GUI tab + self-contained offline `behavior_graph.html` + `Analysis_Report.md` *(v1.4.0)*
-- [ ] **Dropped Files Quarantine & Dedicated YARA / Network Summary Tab** *(v1.5)*
+- [x] **Interactive Behavior Graph, Update Checker, Zip-Bomb Guard & Auto-Kill Rules** *(v1.4.0 - v1.4.3)*
+- [x] **Dropped Files Quarantine (`infected` ZIP), Dedicated `Detections` Tab, Deep PE Inspector, Scheduled Tasks/WMI Persistence, Report Replay, Rules Editor & Simulated Fake Internet (INetSim-Lite)** *(v1.5.0)*
+
+*Core roadmap complete as of `v1.5.0`. Future `v1.5.x` updates focus on stability, Windows Sandbox edge cases, and community-reported issues.*
 
 ## License
 

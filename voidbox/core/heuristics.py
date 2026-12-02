@@ -345,6 +345,26 @@ RULES_CATALOG: list[HeuristicRule] = [
         mitre_id="T1499",
         mitre_tactic="Impact",
     ),
+    HeuristicRule(
+        rule_id="DANG_SCHTASKS_PERSISTENCE",
+        title="Scheduled Task XML Persistence Created",
+        verdict_tier=VerdictStatus.DANGEROUS,
+        score_delta=60,
+        description="A new or modified Windows Task Scheduler XML job was created in System32\\Tasks during execution.",
+        example="Malware registers a hidden logon/interval scheduled task pointing to a dropped payload.",
+        mitre_id="T1053.005",
+        mitre_tactic="Persistence",
+    ),
+    HeuristicRule(
+        rule_id="DANG_WMI_PERSISTENCE",
+        title="WMI Permanent Event Subscription Persistence",
+        verdict_tier=VerdictStatus.DANGEROUS,
+        score_delta=65,
+        description="A permanent WMI Event Consumer subscription (Event ID 5861) was registered for fileless persistence.",
+        example="CommandLineEventConsumer / ActiveScriptEventConsumer registered via WMI.",
+        mitre_id="T1546.003",
+        mitre_tactic="Persistence",
+    ),
 ]
 
 _RULES_BY_ID: dict[str, HeuristicRule] = {rule.rule_id: rule for rule in RULES_CATALOG}
@@ -559,6 +579,13 @@ class HeuristicEngine:
         for cr in self._custom_rules:
             if cr.rule.rule_id not in self._rules_by_id:
                 self._rules_by_id[cr.rule.rule_id] = cr.rule
+
+    def reload_rules_and_allowlist(self) -> int:
+        """Reload external community rules and allowlist.json live."""
+        with self._lock:
+            self._allowlist = load_baseline_allowlist()
+            self._reload_custom_rules_locked()
+            return len(self._custom_rules)
 
     def reset(self) -> None:
         with self._lock:
@@ -1169,6 +1196,24 @@ class HeuristicEngine:
         emit_queue: list[dict],
     ) -> None:
         if action_up.endswith(("_READY", "_ARMED")) and event.severity in (Severity.INFO, Severity.GOOD):
+            return
+        if action_up in ("SCHTASKS_CREATED", "SCHTASKS_MODIFIED"):
+            self._record_rule_locked(
+                "DANG_SCHTASKS_PERSISTENCE",
+                evidence=str(details.get("command") or event.target or event.summary)[:160],
+                elapsed_ms=elapsed_ms,
+                pid=pid,
+                emit_queue=emit_queue,
+            )
+            return
+        if action_up == "WMI_PERSISTENCE_REGISTERED":
+            self._record_rule_locked(
+                "DANG_WMI_PERSISTENCE",
+                evidence=str(details.get("consumer") or event.target or event.summary)[:160],
+                elapsed_ms=elapsed_ms,
+                pid=pid,
+                emit_queue=emit_queue,
+            )
             return
         key = str(details.get("key") or event.target or "").lower()
         val_name = str(details.get("value_name") or "").lower()

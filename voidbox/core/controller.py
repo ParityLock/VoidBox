@@ -35,6 +35,7 @@ from voidbox.core.paths import (
     get_own_process_pids,
     get_writable_data_dir,
 )
+from voidbox.core.quarantine import QuarantineManager
 from voidbox.core.snapshot import capture_system_snapshot, compute_system_diff
 from voidbox.core.target_launcher import (
     build_launch_command,
@@ -55,9 +56,11 @@ from voidbox.core.win32_native import (
     terminate_process,
 )
 from voidbox.monitors.clipboard_monitor import ClipboardMonitor
+from voidbox.monitors.fake_net import FakeNetSimulator
 from voidbox.monitors.file_monitor import FileMonitor
 from voidbox.monitors.memory_evasion import EvasionAndEventLogMonitor, MemoryStringsDumper
 from voidbox.monitors.network_monitor import FirewallController, NetworkAndDnsMonitor
+from voidbox.monitors.persistence_monitor import PersistenceMonitor
 from voidbox.monitors.process_monitor import ProcessMonitor
 from voidbox.monitors.registry_monitor import RegistryMonitor
 from voidbox.monitors.self_protect import SelfProtectWatchdog, remediate_sabotaged_policies
@@ -115,6 +118,9 @@ class AnalysisController:
         self._network_mon: Optional[NetworkAndDnsMonitor] = None
         self._tls_mon: Optional[TlsSniPcapMonitor] = None
         self._clipboard_mon: Optional[ClipboardMonitor] = None
+        self._persistence_mon: Optional[PersistenceMonitor] = None
+        self._fake_net_mon: Optional[FakeNetSimulator] = None
+        self._quarantine: Optional[QuarantineManager] = None
         self._evasion_mon: Optional[EvasionAndEventLogMonitor] = None
         self._self_protect: Optional[SelfProtectWatchdog] = None
         self._timeout_thread: Optional[threading.Thread] = None
@@ -135,6 +141,12 @@ class AnalysisController:
 
     def get_rules_catalog(self) -> list[HeuristicRule]:
         return self.heuristics.get_rules_catalog()
+
+    def reload_yara_and_rules(self) -> tuple[int, int]:
+        """Reload YARA signatures, external community rules, and allowlist.json."""
+        yara_count = self.yara_engine.reload()
+        custom_count = self.heuristics.reload_rules_and_allowlist()
+        return yara_count, custom_count
 
     def get_blacklist(self) -> list[dict[str, str]]:
         return self.firewall.get_blacklist()
@@ -310,9 +322,16 @@ class AnalysisController:
                 extra_dirs=extra_dirs,
                 exclude_prefixes=exclude_prefixes,
                 protect_dirs=protect_dirs,
-                on_dropped_file=self._scan_dropped_file_yara,
+                on_dropped_file=self._on_dropped_file,
             )
             self._registry_mon = RegistryMonitor(self.event_bus)
+            self._persistence_mon = PersistenceMonitor(self.event_bus)
+            self._quarantine = (
+                QuarantineManager(self._session_dirs)
+                if config.quarantine_dropped_files and self._session_dirs
+                else None
+            )
+            self._fake_net_mon = FakeNetSimulator(self.event_bus) if config.fake_net_enabled else None
             self._network_mon = NetworkAndDnsMonitor(
                 self.event_bus,
                 get_tracked_pids=self._process_mon.get_tracked_pids,
@@ -345,18 +364,35 @@ class AnalysisController:
                 self._process_mon,
                 self._file_mon,
                 self._registry_mon,
+                self._persistence_mon,
                 self._network_mon,
                 self._tls_mon,
                 self._clipboard_mon,
                 self._evasion_mon,
                 self._self_protect,
             ]
+            if self._fake_net_mon is not None:
+                monitors.append(self._fake_net_mon)
             for mon in monitors:
                 mon.start()
             for mon in monitors:
                 mon.wait_ready(timeout=3.0)
 
-            pid, h_proc, h_thread, launched_exe = launch_suspended_in_job(config, self._job_mgr)
+            extra_env: Optional[dict[str, str]] = None
+            if self._fake_net_mon is not None and self._fake_net_mon.proxy_url:
+                purl = self._fake_net_mon.proxy_url
+                extra_env = {
+                    "HTTP_PROXY": purl,
+                    "HTTPS_PROXY": purl,
+                    "http_proxy": purl,
+                    "https_proxy": purl,
+                }
+
+            pid, h_proc, h_thread, launched_exe = launch_suspended_in_job(
+                config,
+                self._job_mgr,
+                extra_env=extra_env,
+            )
             self._root_pid = pid
             self._process_mon.register_root_pid(
                 pid,
@@ -767,6 +803,30 @@ class AnalysisController:
                 details=ym_dict,
             )
 
+    def _on_dropped_file(self, file_path: str) -> None:
+        """Handle dropped executables/scripts: run YARA scan + capture to quarantine."""
+        self._scan_dropped_file_yara(file_path)
+        qm = self._quarantine
+        if qm is None or not file_path:
+            return
+
+        def _quarantine_worker() -> None:
+            try:
+                rec = qm.capture_file(file_path, elapsed_ms=self.event_bus.elapsed_ms())
+                if rec is not None:
+                    self.event_bus.emit(
+                        EventCategory.FILE,
+                        Severity.MEDIUM,
+                        "FILE_QUARANTINED",
+                        f"Quarantined dropped file: {rec['quarantine_name']} ({rec['size_bytes']} bytes)",
+                        target=rec["original_path"],
+                        details=rec,
+                    )
+            except Exception:
+                pass
+
+        threading.Thread(target=_quarantine_worker, name="VoidBox-Quarantine", daemon=True).start()
+
     def _scan_dropped_file_yara(self, file_path: str) -> None:
         if self.yara_engine.rule_count <= 0 or not file_path:
             return
@@ -912,8 +972,10 @@ class AnalysisController:
                 self._self_protect,
                 self._evasion_mon,
                 self._clipboard_mon,
+                self._fake_net_mon,
                 self._tls_mon,
                 self._network_mon,
+                self._persistence_mon,
                 self._registry_mon,
                 self._file_mon,
                 self._process_mon,
@@ -971,6 +1033,16 @@ class AnalysisController:
                 self._tls_mon.pcap_path_str
                 if self._tls_mon is not None
                 else (self._last_summary.pcap_path if self._last_summary else "")
+            ),
+            quarantined_files=(
+                self._quarantine.get_records()
+                if self._quarantine is not None
+                else (list(self._last_summary.quarantined_files) if self._last_summary else [])
+            ),
+            fake_net_requests=(
+                self._fake_net_mon.get_intercepted_requests()
+                if self._fake_net_mon is not None
+                else (list(self._last_summary.fake_net_requests) if self._last_summary else [])
             ),
             events=self.event_bus.get_all_events(),
             export_paths=list(self._export_paths),
@@ -1104,6 +1176,11 @@ class AnalysisController:
             roots = list(self._export_roots)
 
         self.event_bus.close_log_files()
+        if self._quarantine is not None:
+            try:
+                self._quarantine.finalize_archives()
+            except Exception:
+                pass
         written = export_session_reports(summary, roots)
         summary.export_paths = written
         with self._lock:
@@ -1160,6 +1237,32 @@ class AnalysisController:
                 else (list(self._last_summary.dns_queries) if self._last_summary else [])
             )
 
+            quarantined_files = (
+                self._quarantine.get_records()
+                if self._quarantine is not None
+                else (list(self._last_summary.quarantined_files) if self._last_summary else [])
+            )
+            fake_net_reqs = (
+                self._fake_net_mon.get_intercepted_requests()
+                if self._fake_net_mon is not None
+                else (list(self._last_summary.fake_net_requests) if self._last_summary else [])
+            )
+            tls_sni = (
+                self._tls_mon.get_captured_sni()
+                if self._tls_mon is not None
+                else (list(self._last_summary.tls_sni_records) if self._last_summary else [])
+            )
+            pcap_path = (
+                self._tls_mon.pcap_path_str
+                if self._tls_mon is not None
+                else (self._last_summary.pcap_path if self._last_summary else "")
+            )
+            quarantine_dir = (
+                str(self._session_dirs[0] / "quarantine")
+                if self._session_dirs
+                else ""
+            )
+
             return {
                 "running": self._running,
                 "frozen": self._frozen,
@@ -1175,6 +1278,15 @@ class AnalysisController:
                 "connections": connections,
                 "dns_queries": dns_queries,
                 "memory_dumps": list(self._memory_dumps),
+                "yara_matches": list(self._yara_matches),
+                "tls_sni_records": tls_sni,
+                "pcap_path": pcap_path,
+                "quarantined_files": quarantined_files,
+                "quarantine_dir": quarantine_dir,
+                "fake_net_active": bool(self._fake_net_mon is not None and self._running),
+                "fake_net_url": self._fake_net_mon.proxy_url if self._fake_net_mon is not None else "",
+                "fake_net_requests": fake_net_reqs,
+                "fake_net_fooled_count": len(fake_net_reqs),
                 "system_diff": self._system_diff,
                 "kill_switch": self._kill_switch,
                 "metadata": self._metadata,

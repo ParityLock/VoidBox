@@ -999,6 +999,7 @@ class VirusTotalMiniWindow(QWidget):
 
         self._result_ready.connect(self._apply_lookup_result)
         self._progress_update.connect(self._apply_progress)
+        self._closed = False
         self._scan_started_at = time.monotonic()
         self._base_status_text = "Computing SHA-256..."
         self._elapsed_timer = QTimer(self)
@@ -1068,6 +1069,30 @@ class VirusTotalMiniWindow(QWidget):
             self.btn_rescan.setStyleSheet("")
             self.btn_rescan.setToolTip("Force a fresh scan on VirusTotal")
 
+    def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._closed = True
+        try:
+            self._elapsed_timer.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def _safe_emit_progress(self, title: str, ring_label: str, status_msg: str, pct: int) -> None:
+        if self._closed:
+            return
+        try:
+            self._progress_update.emit(title, ring_label, status_msg, pct)
+        except RuntimeError:
+            self._closed = True
+
+    def _safe_emit_result(self, payload: dict[str, Any]) -> None:
+        if self._closed:
+            return
+        try:
+            self._result_ready.emit(payload)
+        except RuntimeError:
+            self._closed = True
+
     def _start_lookup(self, force_rescan: bool = False) -> None:
         self._scan_token += 1
         token = self._scan_token
@@ -1087,10 +1112,12 @@ class VirusTotalMiniWindow(QWidget):
         file_path = self._file_path
 
         def _worker() -> None:
+            if self._closed:
+                return
             try:
                 sha = compute_file_sha256(file_path)
             except Exception as exc:
-                self._result_ready.emit({"token": token, "status": "error", "sha256": "", "detections": [], "all_engines": [], "metadata": {}, "message": f"Read error: {exc}"})
+                self._safe_emit_result({"token": token, "status": "error", "sha256": "", "detections": [], "all_engines": [], "metadata": {}, "message": f"Read error: {exc}"})
                 return
             self._sha256 = sha
 
@@ -1099,12 +1126,12 @@ class VirusTotalMiniWindow(QWidget):
                 if cached is not None:
                     cached["sha256"] = sha
                     cached["token"] = token
-                    self._result_ready.emit(cached)
+                    self._safe_emit_result(cached)
                     return
 
             api_key = load_vt_api_key()
             if not api_key:
-                self._result_ready.emit(
+                self._safe_emit_result(
                     {
                         "token": token,
                         "status": "no_key",
@@ -1120,57 +1147,71 @@ class VirusTotalMiniWindow(QWidget):
                 return
 
             if force_rescan:
-                self._progress_update.emit("VirusTotal Re-scan...", "SCAN", "Requesting fresh VirusTotal re-scan...", 0)
+                self._safe_emit_progress("VirusTotal Re-scan...", "SCAN", "Requesting fresh VirusTotal re-scan...", 0)
                 rs = request_virustotal_rescan(sha, api_key)
+                if self._closed:
+                    return
                 if rs.get("status") == "queued" and rs.get("analysis_id"):
                     res = poll_virustotal_analysis(
                         str(rs["analysis_id"]),
                         api_key,
                         sha256=sha,
-                        on_progress=lambda msg: self._progress_update.emit("VirusTotal Scanning...", "SCAN", msg, 0),
+                        on_progress=lambda msg: self._safe_emit_progress("VirusTotal Scanning...", "SCAN", msg, 0),
                     )
                 elif rs.get("status") == "not_found":
                     res = self._upload_and_poll(file_path, sha, api_key)
                 else:
                     res = rs
             else:
-                self._progress_update.emit("VirusTotal Check...", "CHK", "Checking hash on VirusTotal...", 0)
+                self._safe_emit_progress("VirusTotal Check...", "CHK", "Checking hash on VirusTotal...", 0)
                 res = fetch_virustotal_summary(sha, api_key)
+                if self._closed:
+                    return
                 if res.get("status") == "rate_limited":
-                    self._progress_update.emit("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying...", 0)
+                    self._safe_emit_progress("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying...", 0)
                     time.sleep(16.0)
+                    if self._closed:
+                        return
                     res = fetch_virustotal_summary(sha, api_key)
                 if res.get("status") == "not_found":
                     res = self._upload_and_poll(file_path, sha, api_key)
 
+            if self._closed:
+                return
             res["sha256"] = sha
             res["token"] = token
             res["from_cache"] = False
             if res.get("status") == "found":
                 save_cached_vt_result(sha, res)
-            self._result_ready.emit(res)
+            self._safe_emit_result(res)
 
         threading.Thread(target=_worker, name="VoidBox-VTCheck", daemon=True).start()
 
     def _upload_and_poll(self, file_path: Path, sha: str, api_key: str) -> dict[str, Any]:
-        self._progress_update.emit("VirusTotal Uploading...", "0%", "Uploading file to VirusTotal...", 1)
+        if self._closed:
+            return {"status": "error", "message": "Closed"}
+        self._safe_emit_progress("VirusTotal Uploading...", "0%", "Uploading file to VirusTotal...", 1)
         up = upload_file_to_virustotal(
             file_path,
             api_key,
-            on_progress=lambda pct: self._progress_update.emit(
+            on_progress=lambda pct: self._safe_emit_progress(
                 f"VirusTotal Uploading {pct}%", f"{pct}%", f"Uploading file to VirusTotal ({pct}%)...", pct
             ),
         )
+        if self._closed:
+            return {"status": "error", "message": "Closed"}
         if up.get("status") == "rate_limited":
-            self._progress_update.emit("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying upload...", 0)
+            self._safe_emit_progress("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying upload...", 0)
             time.sleep(16.0)
+            if self._closed:
+                return {"status": "error", "message": "Closed"}
             up = upload_file_to_virustotal(file_path, api_key)
         if up.get("status") == "queued" and up.get("analysis_id"):
             return poll_virustotal_analysis(
                 str(up["analysis_id"]),
                 api_key,
                 sha256=sha,
-                on_progress=lambda msg: self._progress_update.emit("VirusTotal Scanning...", "SCAN", msg, 0),
+                on_progress=lambda msg: self._safe_emit_progress("VirusTotal Scanning...", "SCAN", msg, 0),
             )
         return up
 

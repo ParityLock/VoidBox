@@ -2,6 +2,17 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.0] - 2026-12-03
+
+### Added
+- **Dropped Files Quarantine (`voidbox/core/quarantine.py`)**: Automatically preserves dropped executables and scripts as `<name><ext>.quarantine` (neutralized extension) alongside `manifest.json` and a pure-stdlib password-protected `quarantine_infected.zip` (password: `infected`) so stage-2 payloads survive self-deletion or Windows Sandbox teardown. Toggleable under `Settings -> Protection Rules`.
+- **Dedicated `Detections` Tab**: Unified live view for **YARA Signature Matches**, **Captured TLS SNI / HTTP Host & FakeNet Intercepts**, and **Quarantined Dropped Files**, complete with **`Reload YARA`**, **`Open PCAP`**, **`VT Scan Selected`**, and **`Open Quarantine`** actions.
+- **Simulated Fake Internet / INetSim-Lite (`voidbox/monitors/fake_net.py`)**: Opt-in local decoy HTTP proxy (`Settings -> Protection Rules -> Simulated Fake Internet (INetSim-Lite)`) answering malware C2 requests with plausible `200 OK` JSON responses, emitting `FAKE_NET_FOOLED` telemetry, and displaying a live **`[FAKE NET: FOOLED N]`** indicator in the Verdict Banner and `Detections` tab.
+- **Scheduled Tasks & WMI Persistence Monitor (`voidbox/monitors/persistence_monitor.py`)**: Detects new/modified Task Scheduler XML definitions under `System32\Tasks` (`DANG_SCHTASKS_PERSISTENCE`, `T1053.005`) and WMI permanent event subscriptions via Event ID `5861` (`DANG_WMI_PERSISTENCE`, `T1546.003`).
+- **Deep PE Static Inspector (`voidbox/core/pe_inspector.py`)**: Pure-Python `struct` parser extracting PE32/PE32+ sections, Shannon entropy, RWX self-modifying sections, packer/compiler markers (`UPX`, `MPRESS`, `VMProtect`, `Themida`, `.NET`, `PyInstaller`), and categorized suspicious API imports.
+- **Session Replay (`File -> Open Previous Report...`, `Ctrl+O`)**: Load any previously exported `report.json` back into the GUI to review verdicts, timelines, processes, detections/quarantine, system diff, and the interactive `Behavior Map`.
+- **In-App Rules & Allowlist Editor (`Tools -> Rules & Allowlist Editor...`, `voidbox/gui/rules_editor.py`)**: Edit user `allowlist.json`, `community_rules.json`, and `custom_yara.yar` with syntax validation and instant live reload.
+
 ## [1.4.3] - 2026-12-02
 
 ### Added

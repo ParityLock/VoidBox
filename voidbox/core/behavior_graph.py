@@ -403,6 +403,36 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         )
         add_edge(_owner_node(None), nid, f"{proto} SNI", severity="MEDIUM")
 
+    for req in summary.fake_net_requests[:16]:
+        host = str(req.get("host") or "").strip()
+        path = str(req.get("path") or "").strip()
+        method = str(req.get("method") or "GET").strip()
+        key = f"fakenet:{method}:{host.lower()}:{path[:60]}"
+        if key in seen_net:
+            continue
+        seen_net.add(key)
+        net_count += 1
+        nid = f"net:{net_count}"
+        def_host = _defang_domain(host) if host else _defang_ip("127.0.0.1")
+        add_node(
+            nid,
+            kind="network",
+            label=f"FakeNet Fooled: {def_host}",
+            subtitle=f"{method} {path[:42]} -> decoy 200 OK",
+            severity="HIGH",
+            mitre="T1071.001",
+            layer=artifact_layer,
+            details={
+                "source": "FakeNetSimulator",
+                "method": method,
+                "host": def_host,
+                "path": path,
+                "user_agent": req.get("user_agent", ""),
+                "body_preview": req.get("body_preview", ""),
+            },
+        )
+        add_edge(_owner_node(None), nid, "fooled by FakeNet", severity="HIGH")
+
     # 6. DNS Queries (cap 16, filtered by allowlist; unattributed OS cache grouped honestly)
     seen_dns: set[str] = set()
     dns_count = 0

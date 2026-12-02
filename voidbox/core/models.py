@@ -103,6 +103,8 @@ class TargetConfig(_SerializableMixin):
     zip_bomb_guard_enabled: bool = True
     auto_kill_on_ransomware: bool = False
     auto_kill_on_malicious: bool = False
+    quarantine_dropped_files: bool = True
+    fake_net_enabled: bool = False
 
 
 @dataclass
@@ -273,5 +275,7 @@ class SessionSummary(_SerializableMixin):
     yara_matches: list[dict[str, Any]] = field(default_factory=list)
     tls_sni_records: list[dict[str, Any]] = field(default_factory=list)
     pcap_path: str = ""
+    quarantined_files: list[dict[str, Any]] = field(default_factory=list)
+    fake_net_requests: list[dict[str, Any]] = field(default_factory=list)
     events: list[TelemetryEvent] = field(default_factory=list)
     export_paths: list[str] = field(default_factory=list)

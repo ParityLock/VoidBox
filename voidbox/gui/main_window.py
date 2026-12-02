@@ -207,6 +207,14 @@ class VoidBoxMainWindow(QMainWindow):
         self._last_dns_sig: Any = None
         self._last_dumps_sig: Any = None
         self._last_diff_sig: Any = None
+        self._last_yara_sig: Any = None
+        self._last_sni_fake_sig: Any = None
+        self._last_quarantine_sig: Any = None
+        self._current_pcap_path: str = ""
+        self._current_quarantine_dir: str = ""
+        self._replay_mode: bool = False
+        self._replayed_summary: Any = None
+        self._replayed_report_dir: str = ""
         self._manual_dumps_cache: list[MemoryDumpResult] = []
         self._latest_processes: list[ProcessInfo] = []
         self._was_running_poll: bool = False
@@ -327,7 +335,7 @@ class VoidBoxMainWindow(QMainWindow):
             on_open_html_requested=self._on_open_html_graph_clicked,
         )
         telemetry_pages = (
-            (self._build_timeline_verdict_tab(), "Timeline && Verdict",
+            (self._build_timeline_verdict_tab(), "Timeline",
              "Live event timeline, verdict transitions and triggered heuristic rules"),
             (self.behavior_map, "Behavior Map",
              "Interactive Any.Run-style attack graph of processes, files, registry, network/SNI, and YARA hits"),
@@ -335,11 +343,13 @@ class VoidBoxMainWindow(QMainWindow):
              "Observed process hierarchy and target metadata"),
             (self._build_network_dns_tab(), "Network && DNS",
              "Live connections (block/unblock IPs) and DNS queries"),
-            (self._build_files_registry_tab(), "Files && Registry",
+            (self._build_detections_quarantine_tab(), "Detections",
+             "YARA signature matches, captured TLS SNI / FakeNet C2 decoys, and quarantined dropped files"),
+            (self._build_files_registry_tab(), "Files && Reg",
              "File system and registry activity"),
-            (self._build_memory_evasion_tab(), "Memory && Evasion",
+            (self._build_memory_evasion_tab(), "Memory",
              "Memory dumps, extracted IOCs and anti-VM / ETW evasion feed"),
-            (self._build_diff_sandbox_tab(), "System Diff && Sandbox",
+            (self._build_diff_sandbox_tab(), "Diff && Sandbox",
              "Before/after system diff and Windows Sandbox (.wsb) generator"),
         )
         for page, title, tip in telemetry_pages:
@@ -544,6 +554,11 @@ class VoidBoxMainWindow(QMainWindow):
         bar = self.menuBar()
 
         file_menu = bar.addMenu("&File")
+        act_open_report = file_menu.addAction("Open Previous Report...")
+        act_open_report.setShortcut(QKeySequence.Open)
+        act_open_report.setStatusTip("Load a previously exported report.json session into VoidBox GUI for review")
+        act_open_report.triggered.connect(self._on_open_previous_report_clicked)
+        file_menu.addSeparator()
         act_save = file_menu.addAction("Save Report Now")
         act_save.setShortcut(QKeySequence.Save)
         act_save.setStatusTip(self.btn_save_report.toolTip())
@@ -563,6 +578,9 @@ class VoidBoxMainWindow(QMainWindow):
         act_rules = tools_menu.addAction("Rules && Examples...")
         act_rules.setStatusTip(self.btn_rules.toolTip())
         act_rules.triggered.connect(self._on_rules_clicked)
+        act_rules_editor = tools_menu.addAction("Rules && Allowlist Editor...")
+        act_rules_editor.setStatusTip("Edit allowlist.json, community_rules.json, and custom YARA rules live")
+        act_rules_editor.triggered.connect(self._on_rules_editor_clicked)
         tools_menu.addSeparator()
         act_dump = tools_menu.addAction("Dump Memory Now")
         act_dump.setStatusTip(self.btn_dump_memory.toolTip())
@@ -631,6 +649,27 @@ class VoidBoxMainWindow(QMainWindow):
         )
         self.act_autokill_malicious.toggled.connect(
             lambda checked: self._save_ui_bool("auto_kill_on_malicious", checked)
+        )
+
+        prot_menu.addSeparator()
+        self.act_quarantine_dropped = prot_menu.addAction("Quarantine Dropped Files (.quarantine + infected ZIP)")
+        self.act_quarantine_dropped.setCheckable(True)
+        self.act_quarantine_dropped.setChecked(self._load_ui_bool("quarantine_dropped_files", True))
+        self.act_quarantine_dropped.setStatusTip(
+            "Automatically save copies of dropped executables/scripts as .quarantine and password-protected ZIP (pw: infected)"
+        )
+        self.act_quarantine_dropped.toggled.connect(
+            lambda checked: self._save_ui_bool("quarantine_dropped_files", checked)
+        )
+
+        self.act_fake_net = prot_menu.addAction("Simulated Fake Internet (INetSim-Lite)")
+        self.act_fake_net.setCheckable(True)
+        self.act_fake_net.setChecked(self._load_ui_bool("fake_net_enabled", False))
+        self.act_fake_net.setStatusTip(
+            "Run a local HTTP decoy proxy that answers malware C2 requests with 200 OK and alerts when malware is fooled"
+        )
+        self.act_fake_net.toggled.connect(
+            lambda checked: self._save_ui_bool("fake_net_enabled", checked)
         )
 
         settings_menu.addSeparator()
@@ -796,6 +835,371 @@ class VoidBoxMainWindow(QMainWindow):
         dlg = ContextMenuSetupDialog(self)
         dlg.exec_()
 
+    def _on_rules_editor_clicked(self) -> None:
+        from voidbox.gui.rules_editor import RulesEditorDialog
+
+        dlg = RulesEditorDialog(self.controller, self)
+        dlg.exec_()
+
+    def _on_reload_yara_clicked(self) -> None:
+        reloader = getattr(self.controller, "reload_yara_and_rules", None)
+        if not callable(reloader):
+            return
+        try:
+            y_cnt, c_cnt = reloader()
+            if self.statusBar() is not None:
+                self.statusBar().showMessage(
+                    f"Reloaded {y_cnt} YARA rule(s) and {c_cnt} custom heuristic rule(s).", 5000
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, "Reload Error", f"Failed to reload rules:\n{exc}")
+
+    def _on_open_pcap_clicked(self) -> None:
+        p = self._current_pcap_path
+        if p and Path(p).is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+            return
+        QMessageBox.information(
+            self,
+            "No PCAP Captured Yet",
+            "No capture_lite.pcap artifact is available for the current session yet.",
+        )
+
+    def _on_open_quarantine_clicked(self) -> None:
+        qdir = self._current_quarantine_dir
+        if qdir and Path(qdir).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(qdir))
+            return
+        QMessageBox.information(
+            self,
+            "Quarantine Folder Empty",
+            "No dropped files have been quarantined in this session yet.",
+        )
+
+    def _on_vt_quarantine_clicked(self) -> None:
+        row = self.quarantine_table.currentRow()
+        if row < 0:
+            QMessageBox.information(
+                self,
+                "Select Quarantined File",
+                "Select a row in the Quarantined Dropped Files table first.",
+            )
+            return
+        item = self.quarantine_table.item(row, 0)
+        qpath = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        if not qpath or not Path(qpath).is_file():
+            QMessageBox.warning(
+                self,
+                "Quarantined File Missing",
+                "The quarantined artifact file is no longer present on disk.",
+            )
+            return
+        from voidbox.gui.vt_widget import VirusTotalMiniWindow
+
+        win = VirusTotalMiniWindow(Path(qpath))
+        win.show()
+        self._vt_windows = [w for w in self._vt_windows if w.isVisible()]
+        self._vt_windows.append(win)
+
+    def _on_open_previous_report_clicked(self) -> None:
+        try:
+            snap = self.controller.get_session_snapshot() or {}
+            if bool(snap.get("running", False)):
+                QMessageBox.information(
+                    self,
+                    "Session Running",
+                    "Stop the active analysis session before loading a previous report.",
+                )
+                return
+        except Exception:
+            pass
+        start_dir = ""
+        try:
+            dirs = self.controller.get_report_dirs()
+            if dirs:
+                start_dir = dirs[0]
+        except Exception:
+            pass
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Previous VoidBox Report (report.json)",
+            start_dir,
+            "VoidBox JSON Reports (report.json *.json);;All Files (*)",
+        )
+        if not path:
+            return
+        ok = self.load_saved_report_json(path)
+        if not ok:
+            QMessageBox.warning(
+                self,
+                "Invalid Report File",
+                f"Could not load a valid VoidBox session from:\n{path}",
+            )
+
+    def load_saved_report_json(self, report_path: str | Path) -> bool:
+        """Load a previously exported report.json and populate all GUI views + Behavior Map."""
+        import json as _json
+        from voidbox.core.behavior_graph import build_behavior_graph
+        from voidbox.core.models import SessionSummary
+
+        p = Path(report_path)
+        if not p.is_file():
+            return False
+        try:
+            raw = _json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return False
+        if not isinstance(raw, dict) or "session_id" not in raw:
+            return False
+
+        self._replay_mode = True
+        self._clear_session_views()
+
+        sid = str(raw.get("session_id") or p.parent.name)
+        self._last_session_id = sid
+        self.session_status_label.setText(f"Session (Loaded): {sid}")
+
+        verdict = _coerce_verdict(raw.get("final_verdict", VerdictStatus.IDLE))
+        score = int(raw.get("final_score", 0) or 0)
+        reason = str(raw.get("verdict_reason") or "")
+        duration_ms = float(raw.get("duration_ms", 0.0) or 0.0)
+        is_admin = bool(raw.get("is_admin", False))
+        is_sandbox = bool(raw.get("is_sandbox", False))
+        fake_reqs = list(raw.get("fake_net_requests") or [])
+
+        self.verdict_banner.update_state(
+            verdict=verdict,
+            score=score,
+            reason=f"[LOADED REPORT] {reason}" if reason else "[LOADED REPORT]",
+            elapsed_ms=duration_ms,
+            remaining_s=None,
+            is_admin=is_admin,
+            is_sandbox=is_sandbox,
+            frozen=False,
+            fake_net_active=bool(fake_reqs),
+            fake_net_fooled=len(fake_reqs),
+        )
+
+        # Reconstruct dataclasses for views and Behavior Map
+        transitions = [
+            VerdictTransition(
+                elapsed_ms=float(t.get("elapsed_ms", 0.0) or 0.0),
+                timestamp_iso=str(t.get("timestamp_iso", "")),
+                from_status=_coerce_verdict(t.get("from_status", "IDLE")),
+                to_status=_coerce_verdict(t.get("to_status", "IDLE")),
+                score=int(t.get("score", 0) or 0),
+                reason=str(t.get("reason", "")),
+                rule_id=str(t.get("rule_id", "")),
+            )
+            for t in (raw.get("transitions") or [])
+            if isinstance(t, dict)
+        ]
+        hits = [
+            HeuristicHit(
+                rule_id=str(h.get("rule_id", "")),
+                title=str(h.get("title", "")),
+                verdict_tier=_coerce_verdict(h.get("verdict_tier", "IDLE")),
+                score_delta=int(h.get("score_delta", 0) or 0),
+                first_seen_ms=float(h.get("first_seen_ms", 0.0) or 0.0),
+                occurrences=int(h.get("occurrences", 1) or 1),
+                evidence=str(h.get("evidence", "")),
+                pid=h.get("pid"),
+                mitre_id=str(h.get("mitre_id", "")),
+                mitre_tactic=str(h.get("mitre_tactic", "")),
+            )
+            for h in (raw.get("heuristic_hits") or [])
+            if isinstance(h, dict)
+        ]
+        processes = [
+            ProcessInfo(
+                pid=int(pr.get("pid", 0) or 0),
+                ppid=int(pr.get("ppid", 0) or 0),
+                name=str(pr.get("name", "")),
+                exe_path=str(pr.get("exe_path", "")),
+                cmdline=str(pr.get("cmdline", "")),
+                status=str(pr.get("status", "exited")),
+                spawned_ms=float(pr.get("spawned_ms", 0.0) or 0.0),
+                exited_ms=pr.get("exited_ms"),
+                exit_code=pr.get("exit_code"),
+            )
+            for pr in (raw.get("processes") or [])
+            if isinstance(pr, dict)
+        ]
+        connections = [
+            NetworkConnInfo(
+                key=str(c.get("key", "")),
+                pid=int(c.get("pid", 0) or 0),
+                process_name=str(c.get("process_name", "")),
+                protocol=str(c.get("protocol", "TCP")),
+                local_ip=str(c.get("local_ip", "")),
+                local_port=int(c.get("local_port", 0) or 0),
+                remote_ip=str(c.get("remote_ip", "")),
+                remote_port=int(c.get("remote_port", 0) or 0),
+                domain=str(c.get("domain", "")),
+                state=str(c.get("state", "")),
+                blocked=bool(c.get("blocked", False)),
+            )
+            for c in (raw.get("connections") or [])
+            if isinstance(c, dict)
+        ]
+        dns_queries = [
+            DnsQueryInfo(
+                domain=str(d.get("domain", "")),
+                record_type=str(d.get("record_type", "")),
+                resolved_ips=list(d.get("resolved_ips") or []),
+                first_seen_ms=float(d.get("first_seen_ms", 0.0) or 0.0),
+                pid=d.get("pid"),
+                process_name=str(d.get("process_name", "")),
+            )
+            for d in (raw.get("dns_queries") or [])
+            if isinstance(d, dict)
+        ]
+        events = [
+            TelemetryEvent(
+                event_id=int(ev.get("event_id", idx) or idx),
+                timestamp_iso=str(ev.get("timestamp_iso", "")),
+                elapsed_ms=float(ev.get("elapsed_ms", 0.0) or 0.0),
+                category=_coerce_category(ev.get("category", "SYSTEM")),
+                severity=_coerce_severity(ev.get("severity", "INFO")),
+                pid=ev.get("pid"),
+                process_name=str(ev.get("process_name", "")),
+                action=str(ev.get("action", "")),
+                target=str(ev.get("target", "")),
+                summary=str(ev.get("summary", "")),
+                details=dict(ev.get("details") or {}),
+            )
+            for idx, ev in enumerate(raw.get("events") or [], start=1)
+            if isinstance(ev, dict)
+        ]
+
+        raw_meta = raw.get("metadata")
+        metadata: Optional[TargetMetadata] = None
+        if isinstance(raw_meta, dict):
+            try:
+                mode_val = TargetMode(str(raw_meta.get("mode", "FILE")))
+            except Exception:
+                mode_val = TargetMode.FILE
+            metadata = TargetMetadata(
+                mode=mode_val,
+                display_name=str(raw_meta.get("display_name", "")),
+                path=str(raw_meta.get("path", "")),
+                file_size_bytes=int(raw_meta.get("file_size_bytes", 0) or 0),
+                extension=str(raw_meta.get("extension", "")),
+                created_iso=str(raw_meta.get("created_iso", "")),
+                modified_iso=str(raw_meta.get("modified_iso", "")),
+                command_line=str(raw_meta.get("command_line", "")),
+                pe_info=dict(raw_meta.get("pe_info") or {}),
+                winr_deobfuscated=dict(raw_meta.get("winr_deobfuscated") or {}),
+                notes=list(raw_meta.get("notes") or []),
+            )
+
+        raw_diff = raw.get("system_diff")
+        sys_diff: Optional[SystemDiff] = None
+        if isinstance(raw_diff, dict):
+            sys_diff = SystemDiff(
+                new_processes=list(raw_diff.get("new_processes") or []),
+                terminated_processes=list(raw_diff.get("terminated_processes") or []),
+                new_network_endpoints=list(raw_diff.get("new_network_endpoints") or []),
+                created_files=list(raw_diff.get("created_files") or []),
+                modified_files=list(raw_diff.get("modified_files") or []),
+                deleted_files=list(raw_diff.get("deleted_files") or []),
+                registry_added=list(raw_diff.get("registry_added") or []),
+                registry_modified=list(raw_diff.get("registry_modified") or []),
+                registry_deleted=list(raw_diff.get("registry_deleted") or []),
+            )
+
+        yara_matches = list(raw.get("yara_matches") or [])
+        tls_sni = list(raw.get("tls_sni_records") or [])
+        quarantined = list(raw.get("quarantined_files") or [])
+        memory_dumps = [
+            MemoryDumpResult(
+                pid=int(m.get("pid", 0) or 0),
+                process_name=str(m.get("process_name", "")),
+                elapsed_ms=float(m.get("elapsed_ms", 0.0) or 0.0),
+                bytes_scanned=int(m.get("bytes_scanned", 0) or 0),
+                urls=list(m.get("urls") or []),
+                ips=list(m.get("ips") or []),
+                webhooks=list(m.get("webhooks") or []),
+                commands=list(m.get("commands") or []),
+                registry_paths=list(m.get("registry_paths") or []),
+                file_paths=list(m.get("file_paths") or []),
+                suspicious_apis=list(m.get("suspicious_apis") or []),
+                evasion_strings=list(m.get("evasion_strings") or []),
+                error=str(m.get("error", "")),
+            )
+            for m in (raw.get("memory_dumps") or [])
+            if isinstance(m, dict)
+        ]
+        raw_ks = raw.get("kill_switch")
+        ks_rec = KillSwitchRecord()
+        if isinstance(raw_ks, dict) and raw_ks.get("triggered"):
+            ks_rec = KillSwitchRecord(
+                triggered=True,
+                elapsed_ms=float(raw_ks.get("elapsed_ms", 0.0) or 0.0),
+                timestamp_iso=str(raw_ks.get("timestamp_iso", "")),
+                reason=str(raw_ks.get("reason", "")),
+                offending_pid=raw_ks.get("offending_pid"),
+                action_taken=str(raw_ks.get("action_taken", "")),
+                remediated_policies=list(raw_ks.get("remediated_policies") or []),
+            )
+            pid_txt = f"PID {ks_rec.offending_pid}" if ks_rec.offending_pid is not None else "unknown PID"
+            self.kill_switch_alert.setText(
+                f"[SELF-PROTECT KILL-SWITCH TRIGGERED] {ks_rec.reason} | Action: {ks_rec.action_taken} | Offending: {pid_txt}"
+            )
+            self.kill_switch_alert.setVisible(True)
+
+        self._current_pcap_path = str(raw.get("pcap_path") or "")
+        if not self._current_pcap_path and (p.parent / "capture_lite.pcap").is_file():
+            self._current_pcap_path = str(p.parent / "capture_lite.pcap")
+        qdir_candidate = p.parent / "quarantine"
+        self._current_quarantine_dir = str(qdir_candidate) if qdir_candidate.is_dir() else ""
+        self._replayed_report_dir = str(p.parent)
+
+        self._ingest_events(events)
+        self._sync_transitions_table(transitions)
+        self._sync_hits_table(hits)
+        self._sync_process_tree(processes)
+        self._sync_metadata(metadata)
+        self._sync_connections_table(connections)
+        self._sync_dns_table(dns_queries)
+        self._sync_memory_dumps(memory_dumps)
+        self._sync_system_diff(sys_diff)
+        self._sync_yara_table(yara_matches)
+        self._sync_sni_fakenet_table(tls_sni, fake_reqs, fake_net_active=False, fake_net_url="")
+        self._sync_quarantine_table(quarantined)
+
+        summary = SessionSummary(
+            session_id=sid,
+            started_iso=str(raw.get("started_iso", "")),
+            ended_iso=str(raw.get("ended_iso", "")),
+            duration_ms=duration_ms,
+            is_sandbox=is_sandbox,
+            is_admin=is_admin,
+            metadata=metadata,
+            final_verdict=verdict,
+            final_score=score,
+            verdict_reason=reason,
+            transitions=transitions,
+            heuristic_hits=hits,
+            processes=processes,
+            connections=connections,
+            dns_queries=dns_queries,
+            memory_dumps=memory_dumps,
+            system_diff=sys_diff,
+            kill_switch=ks_rec,
+            yara_matches=yara_matches,
+            tls_sni_records=tls_sni,
+            pcap_path=self._current_pcap_path,
+            quarantined_files=quarantined,
+            fake_net_requests=fake_reqs,
+            events=events,
+        )
+        self._replayed_summary = summary
+        self.behavior_map.load_graph(build_behavior_graph(summary))
+        if self.statusBar() is not None:
+            self.statusBar().showMessage(f"Loaded previous report: {p.name} ({sid})", 6000)
+        return True
+
     def _on_theme_selected(self, theme_id: str) -> None:
         app = QApplication.instance()
         if app is not None:
@@ -821,6 +1225,15 @@ class VoidBoxMainWindow(QMainWindow):
             self._refresh_behavior_map(live=True)
 
     def _refresh_behavior_map(self, live: bool = False) -> None:
+        if self._replay_mode and self._replayed_summary is not None:
+            from voidbox.core.behavior_graph import build_behavior_graph
+
+            data = build_behavior_graph(self._replayed_summary)
+            if live:
+                self.behavior_map.update_graph_live(data)
+            else:
+                self.behavior_map.load_graph(data)
+            return
         if not hasattr(self.controller, "get_behavior_graph_data"):
             return
         data = self.controller.get_behavior_graph_data()
@@ -831,6 +1244,13 @@ class VoidBoxMainWindow(QMainWindow):
                 self.behavior_map.load_graph(data)
 
     def _on_open_html_graph_clicked(self) -> None:
+        if self._replay_mode and self._replayed_report_dir:
+            cand = Path(self._replayed_report_dir) / "behavior_graph.html"
+            if cand.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(cand)))
+                if self.statusBar() is not None:
+                    self.statusBar().showMessage(f"Opened interactive graph: {cand}", 4000)
+                return
         if not hasattr(self.controller, "ensure_behavior_graph_html"):
             return
         html_path = self.controller.ensure_behavior_graph_html()
@@ -1106,6 +1526,92 @@ class VoidBoxMainWindow(QMainWindow):
         layout.addWidget(splitter, 1)
         return tab
 
+    def _build_detections_quarantine_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self.fakenet_tab_status = QLabel("FakeNet Decoy: Inactive (enable in Settings -> Protection Rules)")
+        self.fakenet_tab_status.setObjectName("MutedLabel")
+        self.btn_reload_yara = self._make_button(
+            "Reload YARA", "Reload YARA signatures, community rules, and allowlist.json live"
+        )
+        self.btn_open_pcap = self._make_button(
+            "Open PCAP", "Open the session capture_lite.pcap artifact in Wireshark / default viewer"
+        )
+        self.btn_vt_quarantine = self._make_button(
+            "VT Scan Selected", "Scan the selected quarantined dropped file with VirusTotal"
+        )
+        self.btn_open_quarantine = self._make_button(
+            "Open Quarantine", "Open the session quarantine folder (.quarantine files + infected ZIP)"
+        )
+        bar.addWidget(self.fakenet_tab_status, 1)
+        bar.addWidget(self.btn_reload_yara)
+        bar.addWidget(self.btn_open_pcap)
+        bar.addWidget(self.btn_vt_quarantine)
+        bar.addWidget(self.btn_open_quarantine)
+        layout.addLayout(bar)
+
+        splitter = QSplitter(Qt.Vertical)
+        top_splitter = QSplitter(Qt.Horizontal)
+
+        # 1. YARA Matches (top-left)
+        yara_group = QGroupBox("YARA Signature Matches")
+        yara_layout = self._group_layout(yara_group)
+        self.yara_table = QTableWidget(0, 6)
+        self.yara_table.setHorizontalHeaderLabels(
+            ["Rule", "Severity", "Source", "MITRE", "Target", "Matched Strings"]
+        )
+        self._configure_readonly_table(self.yara_table)
+        yh = self.yara_table.horizontalHeader()
+        for col in (0, 1, 2, 3):
+            yh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        yh.setSectionResizeMode(4, QHeaderView.Stretch)
+        yh.setSectionResizeMode(5, QHeaderView.Stretch)
+        yara_layout.addWidget(self.yara_table)
+
+        # 2. Captured TLS SNI / HTTP Host + FakeNet Fooled C2 (top-right)
+        sni_group = QGroupBox("Captured TLS SNI / HTTP Host && FakeNet Decoy Intercepts")
+        sni_layout = self._group_layout(sni_group)
+        self.sni_fakenet_table = QTableWidget(0, 4)
+        self.sni_fakenet_table.setHorizontalHeaderLabels(
+            ["Type", "Host / SNI", "Remote / Request Path", "Details / User-Agent"]
+        )
+        self._configure_readonly_table(self.sni_fakenet_table)
+        sh = self.sni_fakenet_table.horizontalHeader()
+        sh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        sh.setSectionResizeMode(1, QHeaderView.Stretch)
+        sh.setSectionResizeMode(2, QHeaderView.Stretch)
+        sh.setSectionResizeMode(3, QHeaderView.Stretch)
+        sni_layout.addWidget(self.sni_fakenet_table)
+
+        top_splitter.addWidget(yara_group)
+        top_splitter.addWidget(sni_group)
+        top_splitter.setSizes([580, 580])
+
+        # 3. Quarantined Dropped Files (bottom full-width)
+        q_group = QGroupBox("Quarantined Dropped Files (.quarantine + quarantine_infected.zip, pw: infected)")
+        q_layout = self._group_layout(q_group)
+        self.quarantine_table = QTableWidget(0, 5)
+        self.quarantine_table.setHorizontalHeaderLabels(
+            ["Quarantine File", "Size", "SHA-256 (prefix)", "Original Path", "Captured"]
+        )
+        self._configure_readonly_table(self.quarantine_table)
+        qh = self.quarantine_table.horizontalHeader()
+        for col in (0, 1, 2, 4):
+            qh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        qh.setSectionResizeMode(3, QHeaderView.Stretch)
+        q_layout.addWidget(self.quarantine_table)
+
+        splitter.addWidget(top_splitter)
+        splitter.addWidget(q_group)
+        splitter.setSizes([240, 200])
+        layout.addWidget(splitter, 1)
+        return tab
+
     def _build_files_registry_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -1284,6 +1790,12 @@ class VoidBoxMainWindow(QMainWindow):
         self.btn_dump_memory.clicked.connect(self._on_dump_memory_clicked)
         self.mem_process_combo.currentIndexChanged.connect(self._on_mem_filter_changed)
 
+        self.btn_reload_yara.clicked.connect(self._on_reload_yara_clicked)
+        self.btn_open_pcap.clicked.connect(self._on_open_pcap_clicked)
+        self.btn_vt_quarantine.clicked.connect(self._on_vt_quarantine_clicked)
+        self.btn_open_quarantine.clicked.connect(self._on_open_quarantine_clicked)
+        self.quarantine_table.cellDoubleClicked.connect(lambda _r, _c: self._on_vt_quarantine_clicked())
+
         for ext_btn, ext_secs in self.extend_timeout_buttons:
             ext_btn.clicked.connect(lambda _checked=False, s=ext_secs: self._on_extend_timeout_clicked(s))
 
@@ -1353,6 +1865,8 @@ class VoidBoxMainWindow(QMainWindow):
                 zip_bomb_guard_enabled=self.act_zip_bomb_guard.isChecked(),
                 auto_kill_on_ransomware=self.act_autokill_ransomware.isChecked(),
                 auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
+                quarantine_dropped_files=self.act_quarantine_dropped.isChecked(),
+                fake_net_enabled=self.act_fake_net.isChecked(),
             )
 
         winr_cmd = self.winr_panel.get_command().strip()
@@ -1374,6 +1888,8 @@ class VoidBoxMainWindow(QMainWindow):
             zip_bomb_guard_enabled=self.act_zip_bomb_guard.isChecked(),
             auto_kill_on_ransomware=self.act_autokill_ransomware.isChecked(),
             auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
+            quarantine_dropped_files=self.act_quarantine_dropped.isChecked(),
+            fake_net_enabled=self.act_fake_net.isChecked(),
         )
 
     def _clear_session_views(self) -> None:
@@ -1388,6 +1904,13 @@ class VoidBoxMainWindow(QMainWindow):
         self._last_dns_sig = None
         self._last_dumps_sig = None
         self._last_diff_sig = None
+        self._last_yara_sig = None
+        self._last_sni_fake_sig = None
+        self._last_quarantine_sig = None
+        self._current_pcap_path = ""
+        self._current_quarantine_dir = ""
+        self._replayed_summary = None
+        self._replayed_report_dir = ""
 
         self.timeline_table.setRowCount(0)
         self.transitions_table.setRowCount(0)
@@ -1396,6 +1919,11 @@ class VoidBoxMainWindow(QMainWindow):
         self.metadata_view.setPlainText(_format_metadata_text(None))
         self.connections_table.setRowCount(0)
         self.dns_table.setRowCount(0)
+        self.yara_table.setRowCount(0)
+        self.sni_fakenet_table.setRowCount(0)
+        self.quarantine_table.setRowCount(0)
+        self.fakenet_tab_status.setText("FakeNet Decoy: Inactive (enable in Settings -> Protection Rules)")
+        self.fakenet_tab_status.setStyleSheet("")
         self.file_table.setRowCount(0)
         self.registry_table.setRowCount(0)
         self.memory_ioc_tree.clear()
@@ -1440,6 +1968,7 @@ class VoidBoxMainWindow(QMainWindow):
         if config.mode == TargetMode.WIN_R:
             self.winr_panel.analyze_command()
 
+        self._replay_mode = False
         self._clear_session_views()
         try:
             ok, msg = self.controller.start_session(config)
@@ -1498,11 +2027,16 @@ class VoidBoxMainWindow(QMainWindow):
         self._on_poll_tick()
 
     def _on_stop_clicked(self) -> None:
+        self.btn_stop_export.setEnabled(False)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
         try:
             summary = self.controller.stop_session()
         except Exception as exc:
             QMessageBox.warning(self, "Stop Session Error", f"Error while stopping session:\n{exc}")
             return
+        finally:
+            QApplication.restoreOverrideCursor()
         self._on_poll_tick()
         exported = getattr(summary, "export_paths", None) or []
         if exported:
@@ -1529,6 +2063,10 @@ class VoidBoxMainWindow(QMainWindow):
 
     def _on_open_logs_clicked(self) -> None:
         self._set_open_logs_highlight(False)
+        if self._replay_mode and self._replayed_report_dir and Path(self._replayed_report_dir).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._replayed_report_dir))
+            self.statusBar().showMessage(f"Opened report folder: {self._replayed_report_dir}")
+            return
         dirs: list[str] = []
         try:
             dirs = list(self.controller.get_report_dirs() or [])
@@ -1669,6 +2207,8 @@ class VoidBoxMainWindow(QMainWindow):
     # --- Event Drain & Snapshot Refresh ---
 
     def _on_poll_tick(self) -> None:
+        if self._replay_mode:
+            return
         new_events: list[TelemetryEvent] = []
         event_bus = getattr(self.controller, "event_bus", None)
         if event_bus is not None:
@@ -1715,6 +2255,12 @@ class VoidBoxMainWindow(QMainWindow):
         is_admin = bool(snapshot.get("is_admin", False))
         is_sandbox = bool(snapshot.get("is_sandbox", False))
 
+        fake_net_active = bool(snapshot.get("fake_net_active", False))
+        fake_net_fooled = int(snapshot.get("fake_net_fooled_count", 0) or 0)
+        fake_net_url = str(snapshot.get("fake_net_url") or "")
+        self._current_pcap_path = str(snapshot.get("pcap_path") or "")
+        self._current_quarantine_dir = str(snapshot.get("quarantine_dir") or "")
+
         self.verdict_banner.update_state(
             verdict=verdict,
             score=score,
@@ -1724,6 +2270,8 @@ class VoidBoxMainWindow(QMainWindow):
             is_admin=is_admin,
             is_sandbox=is_sandbox,
             frozen=frozen,
+            fake_net_active=fake_net_active,
+            fake_net_fooled=fake_net_fooled,
         )
 
         ks: Optional[KillSwitchRecord] = snapshot.get("kill_switch")
@@ -1759,6 +2307,16 @@ class VoidBoxMainWindow(QMainWindow):
 
         system_diff: Optional[SystemDiff] = snapshot.get("system_diff")
         self._sync_system_diff(system_diff)
+
+        yara_matches = list(snapshot.get("yara_matches") or [])
+        self._sync_yara_table(yara_matches)
+
+        tls_sni = list(snapshot.get("tls_sni_records") or [])
+        fake_net_reqs = list(snapshot.get("fake_net_requests") or [])
+        self._sync_sni_fakenet_table(tls_sni, fake_net_reqs, fake_net_active, fake_net_url)
+
+        quarantined_files = list(snapshot.get("quarantined_files") or [])
+        self._sync_quarantine_table(quarantined_files)
 
     def _ingest_events(self, events: list[TelemetryEvent]) -> None:
         self._all_events.extend(events)
@@ -1972,6 +2530,17 @@ class VoidBoxMainWindow(QMainWindow):
         self._last_transitions_count = len(transitions)
 
     def _on_copy_ai_prompt_clicked(self) -> None:
+        if self._replay_mode and self._replayed_summary is not None:
+            from voidbox.core.exporter import build_compact_ai_prompt
+
+            prompt_text = build_compact_ai_prompt(self._replayed_summary).strip()
+            cb = QApplication.clipboard()
+            if cb is not None and prompt_text:
+                cb.setText(prompt_text)
+            self.statusBar().showMessage(
+                f"Copied compact AI triage prompt ({len(prompt_text)} chars, IOCs defanged) from loaded report."
+            )
+            return
         builder = getattr(self.controller, "build_ai_prompt_summary", None)
         if not callable(builder):
             self.statusBar().showMessage("AI prompt builder is not available on this controller.")
@@ -2306,6 +2875,120 @@ class VoidBoxMainWindow(QMainWindow):
             self.diff_tree.addTopLevelItem(node)
             if items:
                 node.setExpanded(True)
+
+    def _sync_yara_table(self, yara_matches: list[dict[str, Any]]) -> None:
+        sig = tuple(
+            (str(m.get("rule_name", "")), str(m.get("source_type", "")), str(m.get("target", "")))
+            for m in yara_matches
+        )
+        if sig == self._last_yara_sig:
+            return
+        self._last_yara_sig = sig
+        self.yara_table.setRowCount(0)
+        for ym in yara_matches:
+            row = self.yara_table.rowCount()
+            self.yara_table.insertRow(row)
+            sev = str(ym.get("severity") or "HIGH").upper()
+            strings_txt = ", ".join(str(s) for s in (ym.get("matched_strings") or [])[:8])
+            vals = [
+                str(ym.get("rule_name") or ""),
+                sev,
+                str(ym.get("source_type") or "file"),
+                str(ym.get("mitre_id") or "-"),
+                str(ym.get("target") or ""),
+                strings_txt,
+            ]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col == 1:
+                    item.setForeground(QColor("#fca5a5" if sev in ("CRITICAL", "HIGH") else "#fcd34d"))
+                elif col == 3 and text != "-":
+                    item.setForeground(QColor("#38bdf8"))
+                self.yara_table.setItem(row, col, item)
+
+    def _sync_sni_fakenet_table(
+        self,
+        tls_sni: list[dict[str, Any]],
+        fake_net_reqs: list[dict[str, Any]],
+        fake_net_active: bool,
+        fake_net_url: str,
+    ) -> None:
+        if len(fake_net_reqs) > 0:
+            self.fakenet_tab_status.setText(
+                f"[FAKE NET] Intercepted and answered {len(fake_net_reqs)} request(s) with local decoy 200 OK"
+            )
+            self.fakenet_tab_status.setStyleSheet("color: #d1d5db; font-weight: bold;")
+        elif fake_net_active:
+            self.fakenet_tab_status.setText(
+                f"FakeNet Decoy: Armed on {fake_net_url or '127.0.0.1'}"
+            )
+            self.fakenet_tab_status.setStyleSheet("color: #9ca3af;")
+        else:
+            self.fakenet_tab_status.setText("FakeNet Decoy: Inactive (enable in Settings -> Protection Rules)")
+            self.fakenet_tab_status.setStyleSheet("")
+
+        sig = (
+            tuple((str(r.get("protocol", "")), str(r.get("sni") or r.get("host") or ""), str(r.get("remote_ip", "")), str(r.get("remote_port", ""))) for r in tls_sni),
+            tuple((str(f.get("method", "")), str(f.get("host", "")), str(f.get("path", ""))) for f in fake_net_reqs),
+        )
+        if sig == self._last_sni_fake_sig:
+            return
+        self._last_sni_fake_sig = sig
+        self.sni_fakenet_table.setRowCount(0)
+
+        for req in fake_net_reqs:
+            row = self.sni_fakenet_table.rowCount()
+            self.sni_fakenet_table.insertRow(row)
+            vals = [
+                f"FAKE NET FOOLED ({req.get('method', 'GET')})",
+                str(req.get("host") or "127.0.0.1"),
+                str(req.get("path") or "/"),
+                str(req.get("user_agent") or req.get("body_preview") or "decoy 200 OK served"),
+            ]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setForeground(QColor("#d1d5db"))
+                self.sni_fakenet_table.setItem(row, col, item)
+
+        for rec in tls_sni:
+            row = self.sni_fakenet_table.rowCount()
+            self.sni_fakenet_table.insertRow(row)
+            proto = str(rec.get("protocol") or "TLS")
+            host = str(rec.get("sni") or rec.get("host") or "")
+            remote = f"{rec.get('remote_ip', '')}:{rec.get('remote_port', '')}"
+            detail = str(rec.get("path") or "TLS ClientHello SNI")
+            vals = [proto, host, remote, detail]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setForeground(QColor("#7dd3fc"))
+                self.sni_fakenet_table.setItem(row, col, item)
+
+    def _sync_quarantine_table(self, quarantined_files: list[dict[str, Any]]) -> None:
+        sig = tuple(
+            (str(q.get("quarantine_name", "")), int(q.get("size_bytes", 0) or 0), str(q.get("sha256", "")))
+            for q in quarantined_files
+        )
+        if sig == self._last_quarantine_sig:
+            return
+        self._last_quarantine_sig = sig
+        self.quarantine_table.setRowCount(0)
+        for qf in quarantined_files:
+            row = self.quarantine_table.rowCount()
+            self.quarantine_table.insertRow(row)
+            qname = str(qf.get("quarantine_name") or qf.get("original_name") or "")
+            size_txt = f"{int(qf.get('size_bytes', 0) or 0):,} B"
+            sha_short = str(qf.get("sha256") or "")[:16]
+            orig = str(qf.get("original_path") or "")
+            elapsed_txt = format_elapsed_ms(float(qf.get("elapsed_ms", 0.0) or 0.0))
+            vals = [qname, size_txt, sha_short, orig, elapsed_txt]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setData(Qt.UserRole, str(qf.get("quarantine_path") or ""))
+                    item.setForeground(QColor("#fcd34d"))
+                self.quarantine_table.setItem(row, col, item)
 
     # --- Clean Shutdown ---
 

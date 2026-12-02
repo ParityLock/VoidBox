@@ -1218,6 +1218,219 @@ class VoidBoxTestSuite(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_quarantine_manager_and_infected_zip_decryption(self) -> None:
+        import zipfile
+
+        from voidbox.core.quarantine import QuarantineManager
+
+        base = Path(self._temp_dir.name) / "quarantine_test"
+        sdir = base / "session_q1"
+        sdir.mkdir(parents=True, exist_ok=True)
+
+        dropped = base / "stage2_payload.exe"
+        raw_payload = b"MZ\x90\x00VOIDBOX_TEST_PAYLOAD_BYTES_" * 40
+        dropped.write_bytes(raw_payload)
+
+        qm = QuarantineManager([sdir], zip_password="infected")
+        rec = qm.capture_file(dropped, elapsed_ms=125.5)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec["quarantine_name"], "stage2_payload.exe.quarantine")
+        self.assertTrue(Path(rec["quarantine_path"]).is_file())
+        self.assertEqual(Path(rec["quarantine_path"]).read_bytes(), raw_payload)
+
+        written = qm.finalize_archives()
+        self.assertTrue(any(p.endswith("manifest.json") for p in written))
+        zpath = sdir / "quarantine" / "quarantine_infected.zip"
+        self.assertTrue(zpath.is_file())
+
+        # Verify pure-stdlib ZipCrypto archive decrypts cleanly with password "infected"
+        with zipfile.ZipFile(zpath, "r") as zf:
+            names = zf.namelist()
+            self.assertIn("stage2_payload.exe", names)
+            decrypted = zf.read("stage2_payload.exe", pwd=b"infected")
+            self.assertEqual(decrypted, raw_payload)
+
+    def test_deep_pe_inspector_entropy_and_sections(self) -> None:
+        from voidbox.core.pe_inspector import compute_shannon_entropy, inspect_pe_deep
+
+        self.assertEqual(compute_shannon_entropy(b"\x00" * 4096), 0.0)
+        self.assertGreater(compute_shannon_entropy(bytes(range(256)) * 16), 7.9)
+
+        info = inspect_pe_deep(sys.executable)
+        self.assertIsNotNone(info)
+        assert info is not None
+        self.assertIn(info["arch"], ("x64 (PE32+)", "x86 (PE32)"))
+        self.assertGreaterEqual(info["section_count"], 1)
+        self.assertTrue(any(s["name"] for s in info["sections"]))
+
+    def test_persistence_monitor_xml_and_heuristics(self) -> None:
+        from voidbox.monitors.persistence_monitor import PersistenceMonitor, parse_task_xml_command
+
+        sample_xml = (
+            "<Task><Actions><Exec><Command>powershell.exe</Command>"
+            "<Arguments>-enc SQBFAFgA</Arguments></Exec></Actions></Task>"
+        )
+        self.assertEqual(parse_task_xml_command(sample_xml), "powershell.exe -enc SQBFAFgA")
+
+        tasks_dir = Path(self._temp_dir.name) / "fake_tasks"
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        bus = EventBus()
+        engine = HeuristicEngine(bus)
+        engine.set_initial_running_good(0.0)
+        bus.subscribe(engine.evaluate_event)
+
+        mon = PersistenceMonitor(bus, task_dirs=[tasks_dir], poll_interval=0.1)
+        mon.start()
+        self.assertTrue(mon.wait_ready(timeout=3.0))
+        try:
+            (tasks_dir / "EvilUpdater").write_text(sample_xml, encoding="utf-8")
+            deadline = time.perf_counter() + 2.5
+            while time.perf_counter() < deadline:
+                if any(h.rule_id == "DANG_SCHTASKS_PERSISTENCE" for h in engine.get_hits()):
+                    break
+                time.sleep(0.08)
+        finally:
+            mon.stop(timeout=2.0)
+
+        hits = {h.rule_id for h in engine.get_hits()}
+        self.assertIn("DANG_SCHTASKS_PERSISTENCE", hits)
+
+        # Also test WMI 5861 event heuristic escalation
+        wmi_ev = bus.emit(
+            EventCategory.REGISTRY,
+            Severity.CRITICAL,
+            "WMI_PERSISTENCE_REGISTERED",
+            "WMI permanent subscription registered",
+            target="CommandLineEventConsumer.Name='Evil'",
+            details={"consumer": "CommandLineEventConsumer.Name='Evil'"},
+        )
+        engine.evaluate_event(wmi_ev)
+        self.assertIn("DANG_WMI_PERSISTENCE", {h.rule_id for h in engine.get_hits()})
+
+    def test_fake_net_simulator_fools_http_client(self) -> None:
+        import urllib.request
+
+        from voidbox.monitors.fake_net import FakeNetSimulator
+
+        bus = EventBus()
+        sim = FakeNetSimulator(bus, preferred_port=0)
+        sim.start()
+        self.assertTrue(sim.wait_ready(timeout=3.0))
+        try:
+            self.assertGreater(sim.listen_port, 0)
+            req = urllib.request.Request(
+                f"{sim.proxy_url}/gate.php",
+                data=b"id=victim1&os=win11",
+                headers={"User-Agent": "EvilBot/1.0", "Host": "evil-c2.example"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn('"status":"ok"', body)
+
+            self.assertEqual(sim.fooled_count, 1)
+            reqs = sim.get_intercepted_requests()
+            self.assertEqual(reqs[0]["method"], "POST")
+            self.assertIn("gate.php", reqs[0]["path"])
+            events = bus.get_all_events()
+            self.assertTrue(any(ev.action == "FAKE_NET_FOOLED" for ev in events))
+        finally:
+            sim.stop(timeout=2.0)
+
+    def test_open_previous_report_and_rules_editor_gui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt5.QtWidgets import QApplication
+
+        from voidbox.core.controller import AnalysisController
+        from voidbox.gui.main_window import VoidBoxMainWindow
+        from voidbox.gui.rules_editor import RulesEditorDialog
+
+        rep_dir = Path(self._temp_dir.name) / "replay_session"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        rep_file = rep_dir / "report.json"
+        rep_data = {
+            "session_id": "voidbox_replay_v15",
+            "started_iso": "2026-12-03T00:00:00Z",
+            "ended_iso": "2026-12-03T00:00:10Z",
+            "duration_ms": 10000.0,
+            "is_sandbox": True,
+            "is_admin": True,
+            "final_verdict": "DANGEROUS",
+            "final_score": 85,
+            "verdict_reason": "Malicious C2 + persistence",
+            "transitions": [],
+            "heuristic_hits": [
+                {
+                    "rule_id": "DANG_SCHTASKS_PERSISTENCE",
+                    "title": "Scheduled Task XML Persistence Created",
+                    "verdict_tier": "DANGEROUS",
+                    "score_delta": 60,
+                    "first_seen_ms": 500.0,
+                    "occurrences": 1,
+                    "evidence": "powershell.exe -enc ...",
+                    "mitre_id": "T1053.005",
+                    "mitre_tactic": "Persistence",
+                }
+            ],
+            "processes": [
+                {"pid": 4100, "ppid": 1000, "name": "dropper.exe", "status": "exited", "spawned_ms": 0.0}
+            ],
+            "connections": [],
+            "dns_queries": [],
+            "yara_matches": [
+                {
+                    "rule_name": "VoidBox_Test_Rule",
+                    "severity": "HIGH",
+                    "source_type": "file",
+                    "mitre_id": "T1027",
+                    "target": "C:\\Temp\\stage2.exe",
+                    "matched_strings": ["$s1"],
+                }
+            ],
+            "tls_sni_records": [
+                {"protocol": "TLS", "sni": "evil-c2.example", "remote_ip": "198.51.100.10", "remote_port": 443}
+            ],
+            "quarantined_files": [
+                {
+                    "quarantine_name": "stage2.exe.quarantine",
+                    "quarantine_path": str(rep_dir / "stage2.exe.quarantine"),
+                    "original_path": "C:\\Temp\\stage2.exe",
+                    "size_bytes": 2048,
+                    "sha256": "b" * 64,
+                    "elapsed_ms": 250.0,
+                }
+            ],
+            "fake_net_requests": [
+                {"method": "POST", "host": "evil-c2.example", "path": "/gate.php", "user_agent": "Bot/1.0"}
+            ],
+            "events": [],
+        }
+        rep_file.write_text(json.dumps(rep_data), encoding="utf-8")
+
+        app = QApplication.instance() or QApplication([])
+        ctrl = AnalysisController()
+        win = VoidBoxMainWindow(ctrl)
+        try:
+            self.assertTrue(win.load_saved_report_json(rep_file))
+            self.assertEqual(win.yara_table.rowCount(), 1)
+            self.assertEqual(win.sni_fakenet_table.rowCount(), 2)
+            self.assertEqual(win.quarantine_table.rowCount(), 1)
+            self.assertIn("FOOLED 1", win.verdict_banner.fakenet_pill.text())
+            self.assertTrue(win.act_quarantine_dropped.isCheckable())
+            self.assertTrue(win.act_fake_net.isCheckable())
+
+            dlg = RulesEditorDialog(ctrl, win)
+            try:
+                ok, msg = dlg.validate_all()
+                self.assertTrue(ok, msg)
+            finally:
+                dlg.close()
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

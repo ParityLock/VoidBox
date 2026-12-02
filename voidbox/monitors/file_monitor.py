@@ -485,6 +485,19 @@ class FileMonitor(BaseMonitor):
             if fname in ("events.jsonl", "capture_lite.pcap") and action_name in ("CREATED", "MODIFIED", "RENAMED_NEW"):
                 return
 
+            full_low_prot = full_path.lower()
+            if (
+                action_name in ("CREATED", "MODIFIED", "RENAMED_NEW")
+                and (
+                    full_low_prot.endswith("\\quarantine")
+                    or (
+                        "\\quarantine\\" in full_low_prot
+                        and (ext == ".quarantine" or fname in ("manifest.json", "quarantine_infected.zip"))
+                    )
+                )
+            ):
+                return
+
             if fname in _KNOWN_REPORT_FILENAMES:
                 if self._is_internal_write_suppressed():
                     return

@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from voidbox.core.models import TargetConfig, TargetMetadata, TargetMode
 from voidbox.core.paths import is_frozen
+from voidbox.core.pe_inspector import inspect_pe_deep
 from voidbox.core.win32_native import (
     JobObjectManager,
     close_handle,
@@ -690,8 +691,19 @@ def build_target_metadata(config: TargetConfig) -> TargetMetadata:
 
         pe_info = inspect_pe_metadata(str(p))
         if pe_info.get("is_pe"):
+            deep = inspect_pe_deep(str(p))
+            if deep:
+                pe_info["deep_sections"] = deep.get("sections", [])
+                pe_info["packers"] = deep.get("packers", [])
+                pe_info["rwx_sections"] = deep.get("rwx_sections", [])
+                pe_info["suspicious_imports"] = deep.get("suspicious_imports", {})
+                pe_info["imported_dlls"] = deep.get("imported_dlls", [])
             if ext not in (".exe", ".dll", ".sys", ".scr", ".com", ".ocx", ".cpl", ".drv", ".efi", ""):
                 notes.append(f"File has non-PE extension '{ext}' but contains a valid PE header")
+            if pe_info.get("packers"):
+                notes.append(f"Packer/Compiler markers: {', '.join(pe_info['packers'])}")
+            if pe_info.get("rwx_sections"):
+                notes.append(f"Self-modifying RWX sections: {', '.join(pe_info['rwx_sections'])}")
             if pe_info.get("packed_warning"):
                 notes.append(
                     f"High section entropy detected (max {pe_info.get('max_entropy', 0.0):.2f} > 7.2) - possibly packed"
@@ -729,10 +741,23 @@ def build_target_metadata(config: TargetConfig) -> TargetMetadata:
 def launch_suspended_in_job(
     config: TargetConfig,
     job_mgr: JobObjectManager,
+    extra_env: Optional[dict[str, str]] = None,
 ) -> tuple[int, int, int, str]:
     """Create the target process suspended and immediately assign it to the Job Object."""
     cmd_line, cwd, primary_exe_path = build_launch_command(config)
-    pid, h_process, h_thread = create_suspended_process(cmd_line, cwd=cwd)
+    saved_env: dict[str, Optional[str]] = {}
+    if extra_env:
+        for k, v in extra_env.items():
+            saved_env[k] = os.environ.get(k)
+            os.environ[k] = v
+    try:
+        pid, h_process, h_thread = create_suspended_process(cmd_line, cwd=cwd)
+    finally:
+        for k, old_v in saved_env.items():
+            if old_v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = old_v
     try:
         job_mgr.assign_process(h_process)
     except Exception:

@@ -179,6 +179,14 @@ class VerdictBanner(QFrame):
         self.frozen_pill.setToolTip("Target process tree is suspended (frozen) for inspection")
         self.frozen_pill.setVisible(False)
 
+        self.fakenet_pill = QLabel("[FAKE NET: ARMED]")
+        self.fakenet_pill.setObjectName("StatusBadge")
+        self.fakenet_pill.setFont(badge_font)
+        self.fakenet_pill.setAlignment(Qt.AlignCenter)
+        self.fakenet_pill.setStyleSheet(_BADGE_QSS.format(bg="#052e16", fg="#86efac", border="#22c55e"))
+        self.fakenet_pill.setToolTip("Simulated Fake Internet decoy status")
+        self.fakenet_pill.setVisible(False)
+
         self.score_label = QLabel("Score: 0")
         self.score_label.setFont(QFont("Consolas", 9, QFont.Bold))
         self.score_label.setToolTip("Cumulative heuristic risk score (higher = more dangerous)")
@@ -210,6 +218,7 @@ class VerdictBanner(QFrame):
         for lbl in (
             self.verdict_pill,
             self.frozen_pill,
+            self.fakenet_pill,
             self.score_label,
             self.elapsed_label,
             self.countdown_label,
@@ -220,6 +229,7 @@ class VerdictBanner(QFrame):
 
         top_row.addWidget(self.verdict_pill)
         top_row.addWidget(self.frozen_pill)
+        top_row.addWidget(self.fakenet_pill)
         top_row.addWidget(self.score_label)
         top_row.addWidget(self.elapsed_label)
         top_row.addWidget(self.countdown_label)
@@ -266,6 +276,8 @@ class VerdictBanner(QFrame):
         is_admin: bool,
         is_sandbox: bool,
         frozen: bool = False,
+        fake_net_active: bool = False,
+        fake_net_fooled: int = 0,
     ) -> None:
         self._last_state = {
             "verdict": verdict,
@@ -276,6 +288,8 @@ class VerdictBanner(QFrame):
             "is_admin": is_admin,
             "is_sandbox": is_sandbox,
             "frozen": frozen,
+            "fake_net_active": fake_net_active,
+            "fake_net_fooled": fake_net_fooled,
         }
         v_status = _coerce_verdict(verdict)
         bg_hex, border_hex, text_hex = VERDICT_COLORS.get(
@@ -297,6 +311,23 @@ class VerdictBanner(QFrame):
         f_bg, f_fg, f_bd = BADGE_STYLES.get("frozen", ("#451a03", "#fcd34d", "#f59e0b"))
         self.frozen_pill.setStyleSheet(_BADGE_QSS.format(bg=f_bg, fg=f_fg, border=f_bd))
         self.frozen_pill.setVisible(bool(frozen))
+
+        if fake_net_fooled > 0:
+            self.fakenet_pill.setText(f"[FAKE NET: FOOLED {fake_net_fooled}]")
+            self.fakenet_pill.setStyleSheet(_BADGE_QSS.format(bg="#1f2937", fg="#d1d5db", border="#4b5563"))
+            self.fakenet_pill.setToolTip(
+                f"FakeNet decoy served 200 OK responses to {fake_net_fooled} intercepted request(s)."
+            )
+            self.fakenet_pill.setVisible(True)
+        elif fake_net_active:
+            self.fakenet_pill.setText("[FAKE NET: ARMED]")
+            self.fakenet_pill.setStyleSheet(_BADGE_QSS.format(bg="#1f2937", fg="#9ca3af", border="#4b5563"))
+            self.fakenet_pill.setToolTip(
+                "Simulated Fake Internet decoy is listening locally on 127.0.0.1."
+            )
+            self.fakenet_pill.setVisible(True)
+        else:
+            self.fakenet_pill.setVisible(False)
         self.score_label.setText(f"Score: {score}")
         self.score_label.setStyleSheet(f"color: {text_hex};")
 

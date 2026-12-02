@@ -334,6 +334,18 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
                 lines.append(f"- **PE Sections:** `{sec_str}`")
             if pe.get("suspicious_apis"):
                 lines.append(f"- **PE Suspicious APIs:** {', '.join(f'`{a}`' for a in pe['suspicious_apis'])}")
+            if pe.get("packers"):
+                lines.append(f"- **PE Packer/Compiler Markers:** {', '.join(f'`{p}`' for p in pe['packers'])}")
+            if pe.get("rwx_sections"):
+                lines.append(f"- **PE RWX Sections:** {', '.join(f'`{r}`' for r in pe['rwx_sections'])}")
+            if pe.get("suspicious_imports"):
+                imp_parts = [
+                    f"{cat}: {', '.join(apis[:8])}"
+                    for cat, apis in pe["suspicious_imports"].items()
+                    if apis
+                ]
+                if imp_parts:
+                    lines.append(f"- **PE Categorized Imports:** {'; '.join(imp_parts)}")
 
         if meta.winr_deobfuscated:
             deobf = meta.winr_deobfuscated
@@ -432,6 +444,15 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
             lines.append(f"- `{proto}` `{host}` -> `{rip}:{rport}`{path_part}")
     if summary.pcap_path:
         lines.append(f"- **PCAP-Lite Artifact:** `{summary.pcap_path}` (openable in Wireshark)")
+    if summary.fake_net_requests:
+        lines.append("")
+        lines.append(f"### Simulated Fake Internet (Fooled {len(summary.fake_net_requests)} C2 Request(s))")
+        for req in summary.fake_net_requests[:30]:
+            m = req.get("method", "GET")
+            h = defang_domain(str(req.get("host") or ""))
+            p = _one_line(req.get("path"), 120)
+            ua = _one_line(req.get("user_agent"), 80)
+            lines.append(f"- `{m}` `{h}{p}` (UA: `{ua or 'none'}`) -> served decoy `200 OK`")
     lines.append("")
 
     # 9. Key File / Registry / ETW / Evasion / Self-Protect Events
@@ -517,6 +538,19 @@ def build_ai_markdown_report(summary: SessionSummary) -> str:
             )
     else:
         lines.append("- No YARA signatures matched.")
+    lines.append("")
+
+    # 14. Quarantined Dropped Files
+    lines.append("## 14. Quarantined Dropped Files")
+    if summary.quarantined_files:
+        lines.append("- *Archive:* `quarantine/quarantine_infected.zip` (password: `infected`; full metadata in `quarantine/manifest.json`)")
+        for qf in summary.quarantined_files[:32]:
+            lines.append(
+                f"- `{qf.get('quarantine_name', '')}` ({qf.get('size_bytes', 0)} bytes) | "
+                f"orig: `{_one_line(qf.get('original_path'), 140)}` | `+{float(qf.get('elapsed_ms', 0.0) or 0.0):.1f} ms`"
+            )
+    else:
+        lines.append("- No dropped files quarantined.")
     lines.append("")
 
     # 12. Defanged IOCs (Safe to Share)
