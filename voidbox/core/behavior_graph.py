@@ -185,24 +185,43 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         sev = pid_sev.get(proc.pid, "INFO")
         if proc.status == "killed" and _SEVERITY_RANK.get(sev, 0) < 4:
             sev = "HIGH"
+        raw_name = (proc.name or "").strip()
+        is_ephemeral_unqueried = (
+            (not proc.exe_path and not proc.cmdline)
+            and (not raw_name or raw_name.lower() == f"pid_{proc.pid}")
+        )
+        if is_ephemeral_unqueried:
+            display_label = f"PID {proc.pid} (ephemeral)"
+            display_sub = f"short-lived / exited before query | +{proc.spawned_ms:.0f} ms"
+        else:
+            display_label = raw_name or f"PID {proc.pid}"
+            display_sub = f"PID {proc.pid} | +{proc.spawned_ms:.0f} ms | {proc.status}"
+
+        proc_details: dict[str, Any] = {
+            "pid": proc.pid,
+            "ppid": proc.ppid,
+            "name": raw_name or f"pid_{proc.pid}",
+            "exe_path": proc.exe_path,
+            "cmdline": proc.cmdline,
+            "status": proc.status,
+            "exit_code": proc.exit_code,
+            "spawned_ms": round(proc.spawned_ms, 1),
+        }
+        if is_ephemeral_unqueried:
+            proc_details["note"] = (
+                "Captured via Win32 Job Object IOCP; process terminated before user-mode "
+                "QueryFullProcessImageName/PEB inspection could complete (normal Win32 race for <15 ms children)."
+            )
+
         add_node(
             nid,
             kind="process",
-            label=proc.name or f"PID {proc.pid}",
-            subtitle=f"PID {proc.pid} | +{proc.spawned_ms:.0f} ms | {proc.status}",
+            label=display_label,
+            subtitle=display_sub,
             severity=sev,
             mitre=pid_mitre.get(proc.pid, ""),
             layer=d,
-            details={
-                "pid": proc.pid,
-                "ppid": proc.ppid,
-                "name": proc.name,
-                "exe_path": proc.exe_path,
-                "cmdline": proc.cmdline,
-                "status": proc.status,
-                "exit_code": proc.exit_code,
-                "spawned_ms": round(proc.spawned_ms, 1),
-            },
+            details=proc_details,
         )
 
     for proc in summary.processes[:40]:
@@ -417,16 +436,15 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
                 add_node(
                     "os_dns",
                     kind="dns",
-                    label="OS DNS Cache",
-                    subtitle="System-wide (no PID attribution)",
+                    label="OS DNS Cache (Unattributed)",
+                    subtitle="Global Windows cache (detached from target)",
                     severity="INFO",
                     layer=max_proc_layer,
                     details={
-                        "note": "Windows DnsGetCacheDataTable reports global OS DNS entries without PID attribution. On a live [HOST] PC, background apps may appear here; run inside Windows Sandbox for clean isolation."
+                        "note": "Windows DnsGetCacheDataTable reports global OS DNS entries without PID attribution. Intentionally detached from the target tree so host background activity is never misattributed to the sample."
                     },
                 )
-                add_edge("root", "os_dns", "OS cache", severity="INFO")
-            add_edge("os_dns", nid, "DNS cache", severity="LOW")
+            add_edge("os_dns", nid, "OS DNS cache", severity="LOW")
         else:
             add_edge(_owner_node(dq.pid), nid, "DNS query", severity="LOW")
 

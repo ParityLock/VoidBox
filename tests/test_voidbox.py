@@ -1052,6 +1052,7 @@ class VoidBoxTestSuite(unittest.TestCase):
             processes=[
                 ProcessInfo(pid=1001, ppid=0, name="dropper.exe", status="killed", spawned_ms=0.0),
                 ProcessInfo(pid=2002, ppid=1001, name="powershell.exe", status="killed", spawned_ms=45.0),
+                ProcessInfo(pid=3003, ppid=2002, name="pid_3003", exe_path="", cmdline="", status="exited", spawned_ms=52.0),
             ],
             connections=[
                 NetworkConnInfo(
@@ -1093,10 +1094,15 @@ class VoidBoxTestSuite(unittest.TestCase):
 
         graph = build_behavior_graph(summary)
         kinds = {n["kind"] for n in graph["nodes"]}
-        node_ids = {n["id"] for n in graph["nodes"]}
+        nodes_by_id = {n["id"]: n for n in graph["nodes"]}
         labels_all = " ".join(n["full_label"] for n in graph["nodes"])
         self.assertTrue({"target", "process", "file", "network", "dns", "yara", "killswitch"}.issubset(kinds))
-        self.assertIn("os_dns", node_ids)
+        self.assertIn("os_dns", nodes_by_id)
+        # Ensure OS DNS Cache is intentionally detached from root (no misleading edge)
+        self.assertFalse(any(e["source"] == "root" and e["target"] == "os_dns" for e in graph["edges"]))
+        # Ensure ephemeral <15ms IOCP child processes are clearly labeled
+        self.assertIn("ephemeral", nodes_by_id["proc:3003"]["label"])
+        self.assertIn("exited before query", nodes_by_id["proc:3003"]["subtitle"])
         self.assertNotIn("windowsupdate", labels_all)
         self.assertGreaterEqual(len(graph["edges"]), 6)
         self.assertIn("T1059.001", graph["mitre_ids"])

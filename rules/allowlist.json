@@ -55,10 +55,17 @@
     ".windowsupdate.com",
     ".update.microsoft.com",
     ".ctldl.windowsupdate.com",
+    ".edge.microsoft.com",
+    ".telemetry.microsoft.com",
     ".msftconnecttest.com",
     ".msftncsi.com",
     ".digicert.com",
     ".ocsp.digicert.com",
-    ".roblox.com"
+    ".googleapis.com",
+    ".gstatic.com",
+    ".gvt1.com",
+    ".gvt2.com",
+    ".roblox.com",
+    ".ropro.io"
   ]
 }
