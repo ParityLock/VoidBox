@@ -960,8 +960,11 @@ class AnalysisController:
             if not self._running:
                 if self._last_summary is not None:
                     return self._last_summary
-                return SessionSummary(session_id="", started_iso="")
-            if self._stopping:
+                if not self._stopped_event.is_set():
+                    wait_for_other = True
+                else:
+                    return SessionSummary(session_id="", started_iso="")
+            elif self._stopping:
                 wait_for_other = True
             else:
                 wait_for_other = False
