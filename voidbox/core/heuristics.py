@@ -365,6 +365,16 @@ RULES_CATALOG: list[HeuristicRule] = [
         mitre_id="T1546.003",
         mitre_tactic="Persistence",
     ),
+    HeuristicRule(
+        rule_id="SUSP_FAKE_NET_C2_BEACON",
+        title="Outbound HTTP/C2 Request Intercepted by FakeNet",
+        verdict_tier=VerdictStatus.SUSPICIOUS,
+        score_delta=35,
+        description="Target attempted outbound HTTP/HTTPS communication intercepted by VoidBox's local FakeNet decoy.",
+        example="POST /gate.php or GET /beacon answered with decoy 200 OK by FakeNetSimulator.",
+        mitre_id="T1071.001",
+        mitre_tactic="Command and Control",
+    ),
 ]
 
 _RULES_BY_ID: dict[str, HeuristicRule] = {rule.rule_id: rule for rule in RULES_CATALOG}
@@ -568,6 +578,7 @@ class HeuristicEngine:
         self._recent_file_ops: deque[tuple[float, str]] = deque()
         self._benign_browser_pids: set[int] = set()
         self._suspicious_pids: set[int] = set()
+        self._known_target_ips: set[str] = set()
         self._custom_rules: list[CompiledCustomRule] = []
         self._rules_by_id: dict[str, HeuristicRule] = {}
         self._allowlist: BaselineAllowlist = load_baseline_allowlist()
@@ -597,6 +608,7 @@ class HeuristicEngine:
             self._recent_file_ops.clear()
             self._benign_browser_pids.clear()
             self._suspicious_pids.clear()
+            self._known_target_ips.clear()
             self._reload_custom_rules_locked()
 
     def _is_benign_browser_event_locked(self, event: TelemetryEvent, details: dict) -> bool:
@@ -972,9 +984,40 @@ class HeuristicEngine:
         if self._is_benign_browser_event_locked(event, details):
             return
 
+        if action_up == "FAKE_NET_FOOLED":
+            host = str(details.get("host") or "").strip()
+            path = str(details.get("path") or "").strip()
+            method = str(details.get("method") or "GET").strip()
+            self._record_rule_locked(
+                "SUSP_FAKE_NET_C2_BEACON",
+                evidence=f"FakeNet intercepted {method} {(host + path if host and not path.startswith('http') else path or host)[:140]}",
+                elapsed_ms=elapsed_ms,
+                pid=pid,
+                emit_queue=emit_queue,
+            )
+            blob_fn = f"{host} {path} {details.get('body_preview', '')}".lower()
+            if any(wh in blob_fn for wh in _WEBHOOK_DOMAINS):
+                self._record_rule_locked(
+                    "SUSP_MEM_WEBHOOK_OR_CRED",
+                    evidence=f"FakeNet webhook/exfil request: {(host + path)[:140]}",
+                    elapsed_ms=elapsed_ms,
+                    pid=pid,
+                    emit_queue=emit_queue,
+                )
+            return
+
         remote_ip = str(details.get("remote_ip", "")).strip()
-        domain = str(details.get("domain", "")).strip().lower()
+        domain = str(details.get("domain") or details.get("sni") or details.get("host") or "").strip().lower()
         remote_port_raw = details.get("remote_port")
+
+        if domain and self._allowlist.is_ignored_domain(domain):
+            return
+
+        # Raw-socket SIO_RCVALL events (TLS_SNI_CAPTURED / HTTP_HOST_CAPTURED) carry no originating PID;
+        # ignore host-wide SNI events unless their destination IP matches a PID-tracked target socket.
+        if action_up in ("TLS_SNI_CAPTURED", "HTTP_HOST_CAPTURED") and pid is None:
+            if not remote_ip or remote_ip not in self._known_target_ips:
+                return
 
         if not remote_ip and event.target:
             target_str = event.target.strip()
@@ -1000,6 +1043,8 @@ class HeuristicEngine:
 
         ip_lower = remote_ip.lower()
         is_local = ip_lower in _LOOPBACK_OR_UNSPEC or ip_lower.startswith("127.")
+        if pid is not None and remote_ip and not is_local:
+            self._known_target_ips.add(remote_ip)
 
         if (
             not is_local
@@ -1074,12 +1119,11 @@ class HeuristicEngine:
             any(
                 tok in path_lower
                 for tok in (
-                    "voidbox_reports",
-                    "analysis_report.md",
-                    "ai_analysis_report.md",
-                    "behavior_graph.html",
-                    "voidbox.exe",
-                    "\\voidbox\\",
+                    "\\voidbox_reports\\",
+                    "\\analysis_report.md",
+                    "\\ai_analysis_report.md",
+                    "\\behavior_graph.html",
+                    "\\voidbox.exe",
                 )
             )
             and is_write_op
@@ -1215,15 +1259,22 @@ class HeuristicEngine:
                 emit_queue=emit_queue,
             )
             return
-        key = str(details.get("key") or event.target or "").lower()
+        if action_up in ("REG_DELETE", "REG_VALUE_DELETED"):
+            return
+        key = str(details.get("key_path") or details.get("key") or event.target or "").lower()
         val_name = str(details.get("value_name") or "").lower()
-        val_data = str(details.get("value_data") or event.summary or "").lower()
-        combined = f"{key} {val_name} {val_data}"
+        val_data = str(details.get("new_value") or details.get("value_data") or "").lower()
+        summary_low = str(event.summary or "").lower()
+        combined = f"{key} {val_name} {val_data or summary_low}"
 
-        if any(tok in combined for tok in ("disabletaskmgr", "disableregistrytools", "disablecmd")):
+        if any(tok in f"{key} {val_name}" or tok in summary_low for tok in ("disabletaskmgr", "disableregistrytools", "disablecmd")):
+            raw_v = val_data.strip()
+            # Ignore remediation / benign resets writing 0
+            if raw_v in ("0", "0x0", "0x00000000", "false"):
+                return
             self._record_rule_locked(
                 "DANG_TAMPER_POLICY_TOOL",
-                evidence=f"{event.target} {val_name}={val_data}".strip()[:160],
+                evidence=f"{event.target} {val_name}={val_data or event.summary}".strip()[:160],
                 elapsed_ms=elapsed_ms,
                 pid=pid,
                 emit_queue=emit_queue,

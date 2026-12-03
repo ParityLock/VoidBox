@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 from typing import Any, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 from PyQt5.QtCore import QEvent, QSize, Qt
 from PyQt5.QtGui import QColor, QFont, QFontMetrics
@@ -940,7 +941,7 @@ def _fallback_generate_wsb_xml(
             cmd = f'cmd.exe /c start "" "{sandbox_share}\\Launch_VoidBox.bat"'
         logon_block = (
             "  <LogonCommand>\n"
-            f"    <Command>{cmd}</Command>\n"
+            f"    <Command>{xml_escape(cmd)}</Command>\n"
             "  </LogonCommand>\n"
         )
     return (
@@ -950,8 +951,8 @@ def _fallback_generate_wsb_xml(
         f"  <ClipboardRedirection>{'Enable' if clipboard else 'Disable'}</ClipboardRedirection>\n"
         "  <MappedFolders>\n"
         "    <MappedFolder>\n"
-        f"      <HostFolder>{share_clean}</HostFolder>\n"
-        f"      <SandboxFolder>{sandbox_share}</SandboxFolder>\n"
+        f"      <HostFolder>{xml_escape(share_clean)}</HostFolder>\n"
+        f"      <SandboxFolder>{xml_escape(sandbox_share)}</SandboxFolder>\n"
         "      <ReadOnly>false</ReadOnly>\n"
         "    </MappedFolder>\n"
         "  </MappedFolders>\n"

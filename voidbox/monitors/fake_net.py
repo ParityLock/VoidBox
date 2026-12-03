@@ -29,6 +29,8 @@ class FakeNetSimulator(BaseMonitor):
         self._bound_port: int = 0
         self._lock = threading.Lock()
         self._intercepted: list[dict[str, Any]] = []
+        self._total_fooled: int = 0
+        self._emit_counts: dict[tuple[str, str, str], int] = {}
 
     @property
     def listen_port(self) -> int:
@@ -41,7 +43,7 @@ class FakeNetSimulator(BaseMonitor):
     @property
     def fooled_count(self) -> int:
         with self._lock:
-            return len(self._intercepted)
+            return self._total_fooled
 
     def get_intercepted_requests(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -56,9 +58,18 @@ class FakeNetSimulator(BaseMonitor):
             "user_agent": user_agent[:140],
             "body_preview": body_preview[:200],
         }
+        dedup_key = (method, host.lower(), path[:120])
         with self._lock:
-            self._intercepted.append(rec)
-            count = len(self._intercepted)
+            self._total_fooled += 1
+            count = self._total_fooled
+            if len(self._intercepted) < 500:
+                self._intercepted.append(rec)
+            seen_n = self._emit_counts.get(dedup_key, 0) + 1
+            self._emit_counts[dedup_key] = seen_n
+
+        # Cap repeated EventBus emissions for identical retry loops to prevent events.jsonl bloat
+        if seen_n > 5:
+            return
 
         display_target = f"{host}{path}" if host and not path.startswith("http") else (path or host)
         self.event_bus.emit(
@@ -83,6 +94,7 @@ class FakeNetSimulator(BaseMonitor):
 
         class _DecoyHandler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 5.0
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
@@ -95,8 +107,16 @@ class FakeNetSimulator(BaseMonitor):
                 body_preview = ""
                 if length > 0:
                     try:
-                        raw = self.rfile.read(min(length, 2048))
+                        preview_len = min(length, 2048)
+                        raw = self.rfile.read(preview_len)
                         body_preview = raw.decode("utf-8", errors="replace").strip()
+                        # Drain remaining request body (up to 2 MB) so Winsock sends clean FIN instead of RST
+                        remaining = min(length - len(raw), 2 * 1024 * 1024)
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(remaining, 16384))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
                     except Exception:
                         pass
                 host = str(self.headers.get("Host") or "").strip()

@@ -183,6 +183,7 @@ class _ZoomableGraphicsView(QGraphicsView):
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
+        self.on_user_zoom: Optional[Callable[[], None]] = None
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
@@ -190,6 +191,8 @@ class _ZoomableGraphicsView(QGraphicsView):
         if (cur_scale > 2.5 and factor > 1.0) or (cur_scale < 0.2 and factor < 1.0):
             return
         self.scale(factor, factor)
+        if self.on_user_zoom is not None:
+            self.on_user_zoom()
 
 
 class BehaviorMapWidget(QWidget):
@@ -208,6 +211,7 @@ class BehaviorMapWidget(QWidget):
         self._node_items: dict[str, _GraphNodeItem] = {}
         self._edge_keys: set[tuple[str, str, str]] = set()
         self._loaded_session_id: str = ""
+        self._user_zoomed: bool = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -287,7 +291,16 @@ class BehaviorMapWidget(QWidget):
         splitter.setSizes([820, 300])
 
         root.addWidget(splitter, 1)
+        self.view.on_user_zoom = self._mark_user_zoomed
         self.refresh_theme()
+
+    def _mark_user_zoomed(self) -> None:
+        self._user_zoomed = True
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if not self._user_zoomed and self._node_items:
+            self.fit_view()
 
     def refresh_theme(self) -> None:
         self.scene.setBackgroundBrush(QBrush(QColor(PALETTE.get("bg", "#0e1117"))))
@@ -380,6 +393,7 @@ class BehaviorMapWidget(QWidget):
             self._apply_search_filter(self.search_edit.text())
 
     def reset_zoom(self) -> None:
+        self._user_zoomed = True
         self.view.resetTransform()
 
     def _on_node_selected(self, node_data: dict[str, Any]) -> None:
@@ -406,6 +420,7 @@ class BehaviorMapWidget(QWidget):
             item.setOpacity(1.0 if q in blob else 0.2)
 
     def fit_view(self) -> None:
+        self._user_zoomed = False
         rect = self.scene.itemsBoundingRect()
         if rect.isNull():
             return

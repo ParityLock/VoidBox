@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 
 reg delete "HKCU\Software\Classes\*\shell\VoidBoxVT" /f >nul 2>&1

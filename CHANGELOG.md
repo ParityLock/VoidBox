@@ -2,6 +2,31 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.1] - 2026-12-03
+
+### Added
+- **In-App Changelog Viewer in Update Dialog (`voidbox/core/update_checker.py`, `voidbox/gui/main_window.py`, `.github/workflows/release.yml`)**: When a newer release is available, VoidBox fetches and displays all newer `CHANGELOG.md` sections directly inside a scrollable themed update dialog; GitHub Releases also extract matching `CHANGELOG.md` release notes automatically.
+- **Native Real-Time Win32 Event Log Subscriptions (`voidbox/core/wevt_native.py`)**: Replaced periodic `wevtutil.exe` subprocess polling in WMI persistence (`5861`) and Evasion / PowerShell `4104` / Sysmon / Defender monitors with pure-`ctypes` `wevtapi.dll` (`EvtSubscribe` + `EvtNext` + `EvtRender`) real-time pull subscriptions (with graceful fallback).
+- **RestartManager Dropped-File PID Attribution (`voidbox/core/win32_native.py`, `voidbox/monitors/file_monitor.py`)**: Queries Win32 `rstrtmgr.dll` (`RmGetList`) on newly dropped executables/scripts to attribute locking PIDs when `ReadDirectoryChangesW` lacks process info.
+- **Sandbox Anti-Fingerprint Cloak (VM Only)**: Opt-in `Settings -> Protection Rules -> Sandbox Anti-Fingerprint Cloak (VM Only)` toggle (enabled by default inside Windows Sandbox only, never active on host OS) that cloaks target `USERNAME`/`COMPUTERNAME` via isolated Unicode `CreateProcessW` `lpEnvironment` and seeds realistic `WDAGUtilityAccount` profile decoys via `voidbox/core/paths.py`.
+
+### Fixed & Hardened
+- **High-DPI Windows Scaling Auto-Fit (`100%`, `125%`, `150%`)**: Fixed squished table row heights, headers, and `Behavior Map` viewport sizing on non-standard Windows DPI scales via dynamic `QFontMetrics` row/header scaling (`changeEvent` rescaling) and automatic `BehaviorMapWidget.resizeEvent` refitting.
+- **64-bit Win32 `ctypes` & PyQt5 Thread Safety**: Added explicit 64-bit `.argtypes`/`.restype` and `GlobalSize`-bounded clipboard reads (`clipboard_monitor.py`, `vt_widget.py`); added `sys.excepthook` crash logging (`main.py`); made `Stop & Export` and `Dump Memory` non-blocking async GUI workers; made `VirusTotalMiniWindow` polling interruptible via `cancel_event.wait()` with token-scoped Qt signals so closing/switching files never stalls or corrupts UI state.
+- **Heuristics & Attribution Accuracy (`voidbox/core/heuristics.py`, `voidbox/core/behavior_graph.py`)**:
+  - Added `SUSP_FAKE_NET_C2_BEACON` (`T1071.001`, +35) so FakeNet-intercepted C2 beacons properly contribute to risk score.
+  - Gated unattributed `TLS_SNI_CAPTURED`/`HTTP_HOST_CAPTURED` events against known target IPs + allowlist and grouped unattributed raw-socket captures under an honest **`OS Raw Socket (Unattributed)`** hub in Behavior Graph.
+  - Fixed false-positive policy-tamper alerts on `REG_DELETE` and `DisableTaskMgr=0`, and removed the overly broad `"\\voidbox\\"` path substring check.
+- **YARA, Quarantine & FakeNet Hardening**:
+  - Added `FILE_SHARE_READ|WRITE|DELETE` native `CreateFileW`/`ReadFile` (`read_shared_file_bytes`) with backoff retries to prevent 0-byte / Sharing Violation races on newly dropped binaries, atomic quarantine sequence numbering, zero-RAM-duplication ZIP streaming from disk, and joining pending drop worker threads on session stop.
+  - Added `uint8`/`uint16`/`uint32`/`int*` offset readers (`uint16(0) == 0x5A4D`), fail-closed handling for unsupported `pe.*`/`elf.*` module expressions, and `RLock` thread safety on `YaraEngine.reload()`.
+  - Added `5.0s` socket timeout, full `POST` body draining (prevents Winsock TCP `RST`), and `EventBus` flood throttling to `FakeNetSimulator`.
+- **Non-English Windows Locale, Unicode Paths, XML & HTML XSS Security**:
+  - Switched `netsh` / `ipconfig` parsing to Windows OEM codepage + native `dnsapi.DnsQuery_W(DNS_QUERY_NO_WIRE_QUERY)` cache lookups + locale-safe firewall rule checks; switched `closeEvent` cleanup to session-scoped `cleanup_session_rules()`.
+  - Hardened `setup_and_launch_sandbox.bat`, `install_vt_context_menu.bat`, `uninstall_vt_context_menu.bat`, and `.wsb` XML fallback generators with UTF-8 (`chcp 65001`) and strict XML escaping for Cyrillic, spaces, parentheses, and `&` characters.
+  - Hardened `behavior_graph.html` embedded JSON (`\u003c`, `\u003e`, `\u0026`, `\u2028`, `\u2029`) and JS HTML/attribute escaping (`"`, `'`) against XSS from crafted filenames or registry values.
+  - Fixed `allowlist.py` domain boundary matching (`microsoft.com` no longer matches `evil-microsoft.com`), prioritized user rules/YARA overrides first (`override_bundled: true` + `enabled: false`), and fixed `SelfProtectWatchdog` name matching when running under `python.exe`.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

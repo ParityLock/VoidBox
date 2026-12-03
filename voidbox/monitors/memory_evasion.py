@@ -21,7 +21,14 @@ from voidbox.core.models import (
     ProcessInfo,
     Severity,
 )
-from voidbox.core.win32_native import read_process_memory_regions
+from voidbox.core.wevt_native import WevtPullSubscription
+from voidbox.core.win32_native import (
+    close_handle,
+    create_event,
+    read_process_memory_regions,
+    set_event,
+    wait_for_multiple_objects,
+)
 from voidbox.monitors.base import BaseMonitor
 
 ASCII_STR_RE = re.compile(rb"[\x20-\x7E]{6,}")
@@ -552,6 +559,14 @@ class EvasionAndEventLogMonitor(BaseMonitor):
         self._wevtutil_missing = False
         self._seen_record_ids: set[tuple[str, str]] = set()
         self._seen_record_order: deque[tuple[str, str]] = deque()
+        self._win_stop_event: int = 0
+
+    def _on_stop_signal(self) -> None:
+        if self._win_stop_event:
+            try:
+                set_event(self._win_stop_event)
+            except Exception:
+                pass
 
     def inspect_memory_for_evasion(self, dump: MemoryDumpResult) -> None:
         """Emit a HIGH EVASION event if a memory dump contains evasion artifacts."""
@@ -572,15 +587,47 @@ class EvasionAndEventLogMonitor(BaseMonitor):
 
     def _run_loop(self) -> None:
         self._session_start_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._ready_event.set()
+        # Open native real-time Win32 Event Log pull subscriptions (zero wevtutil subprocesses!)
+        wevt_subs: list[tuple[WevtPullSubscription, set[int]]] = []
+        subscribed_channels: set[str] = set()
+        for ch_name, t_ids in EVENT_LOG_CHANNELS:
+            id_expr = " or ".join(f"EventID={eid}" for eid in sorted(t_ids))
+            sub = WevtPullSubscription(ch_name, f"*[System[({id_expr})]]")
+            if sub.open():
+                wevt_subs.append((sub, t_ids))
+                subscribed_channels.add(ch_name)
 
-        while not self._stop_event.is_set():
-            self._check_processes()
-            if self._stop_event.is_set():
-                break
-            self._poll_event_logs()
-            if self._stop_event.wait(timeout=self._poll_interval):
-                break
+        try:
+            self._win_stop_event = create_event(manual_reset=True, initial_state=False)
+        except Exception:
+            self._win_stop_event = 0
+
+        self._ready_event.set()
+        wait_handles = [h for h in [self._win_stop_event] + [s.signal_handle for s, _ in wevt_subs] if h]
+        timeout_ms = max(100, int(self._poll_interval * 1000))
+
+        try:
+            while not self._stop_event.is_set():
+                self._check_processes()
+                if self._stop_event.is_set():
+                    break
+                for sub, t_ids in wevt_subs:
+                    for xml_str in sub.drain_xml_events(max_events=24):
+                        self._ingest_raw_event_xml(sub.channel, t_ids, xml_str)
+                # Only fall back to wevtutil if a channel could not open a native subscription
+                if len(subscribed_channels) < len(EVENT_LOG_CHANNELS):
+                    self._poll_event_logs(skip_channels=subscribed_channels)
+
+                if wait_handles:
+                    wait_for_multiple_objects(wait_handles, timeout_ms=timeout_ms)
+                elif self._stop_event.wait(timeout=self._poll_interval):
+                    break
+        finally:
+            for sub, _ in wevt_subs:
+                sub.close()
+            if self._win_stop_event:
+                close_handle(self._win_stop_event)
+                self._win_stop_event = 0
 
     def _check_processes(self) -> None:
         try:
@@ -701,13 +748,32 @@ class EvasionAndEventLogMonitor(BaseMonitor):
             },
         )
 
-    def _poll_event_logs(self) -> None:
+    def _ingest_raw_event_xml(self, channel: str, target_ids: set[int], raw_xml: str) -> None:
+        clean = re.sub(r"<\?xml[^>]*\?>", "", raw_xml).strip()
+        if not clean:
+            return
+        try:
+            ev_elem = ET.fromstring(clean)
+        except ET.ParseError:
+            return
+        parsed = _extract_event_fields(ev_elem)
+        event_id = parsed["event_id"]
+        if event_id is None or event_id not in target_ids:
+            return
+        record_id = parsed["record_id"] or f"{parsed['time_created']}:{event_id}:{hash(clean)}"
+        dedup_key = (channel, record_id)
+        if dedup_key in self._seen_record_ids:
+            return
+        self._remember_record_key(dedup_key)
+        self._emit_event_log_record(channel, event_id, parsed)
+
+    def _poll_event_logs(self, skip_channels: Optional[set[str]] = None) -> None:
         if self._wevtutil_missing:
             return
         for channel, target_ids in EVENT_LOG_CHANNELS:
             if self._stop_event.is_set():
                 return
-            if channel in self._unavailable_channels:
+            if (skip_channels and channel in skip_channels) or channel in self._unavailable_channels:
                 continue
             self._query_channel(channel, target_ids)
 

@@ -235,8 +235,22 @@ class RulesEditorDialog(QDialog):
             return
 
         try:
-            self.allowlist_path.write_text(self.allowlist_edit.toPlainText(), encoding="utf-8")
-            self.community_path.write_text(self.community_edit.toPlainText(), encoding="utf-8")
+            al_obj = json.loads(self.allowlist_edit.toPlainText())
+            if isinstance(al_obj, dict):
+                al_obj.setdefault("override_bundled", True)
+                al_text = json.dumps(al_obj, indent=2, ensure_ascii=False)
+            else:
+                al_text = self.allowlist_edit.toPlainText()
+
+            cr_obj = json.loads(self.community_edit.toPlainText())
+            if isinstance(cr_obj, dict):
+                cr_obj.setdefault("override_bundled", True)
+                cr_text = json.dumps(cr_obj, indent=2, ensure_ascii=False)
+            else:
+                cr_text = self.community_edit.toPlainText()
+
+            self.allowlist_path.write_text(al_text, encoding="utf-8")
+            self.community_path.write_text(cr_text, encoding="utf-8")
             self.custom_yara_path.write_text(self.yara_edit.toPlainText(), encoding="utf-8")
         except Exception as exc:
             QMessageBox.critical(self, "Save Error", f"Failed to write rule files:\n{exc}")

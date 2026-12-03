@@ -371,6 +371,9 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         )
         add_edge(_owner_node(conn.pid), nid, "blocked" if conn.blocked else "connects", severity=sev)
 
+    conn_pid_by_ip: dict[str, int] = {
+        c.remote_ip: c.pid for c in summary.connections if c.remote_ip and c.pid
+    }
     for rec in summary.tls_sni_records[:16]:
         sni = str(rec.get("sni") or rec.get("host") or "").strip()
         rip = str(rec.get("remote_ip") or "").strip()
@@ -385,13 +388,14 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
         net_count += 1
         nid = f"net:{net_count}"
         def_sni = _defang_domain(sni)
+        matched_pid = conn_pid_by_ip.get(rip)
         add_node(
             nid,
             kind="network",
             label=def_sni,
-            subtitle=f"{proto} SNI -> {_defang_ip(rip)}:{rport}",
-            severity="MEDIUM",
-            mitre="T1071.001",
+            subtitle=f"{proto} SNI -> {_defang_ip(rip)}:{rport}" + ("" if matched_pid else " (unattributed)"),
+            severity="MEDIUM" if matched_pid else "INFO",
+            mitre="T1071.001" if matched_pid else "",
             layer=artifact_layer,
             details={
                 "protocol": proto,
@@ -399,9 +403,23 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
                 "remote_ip": _defang_ip(rip),
                 "remote_port": rport,
                 "path": rec.get("path", ""),
+                "attributed_pid": matched_pid,
             },
         )
-        add_edge(_owner_node(None), nid, f"{proto} SNI", severity="MEDIUM")
+        if matched_pid is not None:
+            add_edge(_owner_node(matched_pid), nid, f"{proto} SNI", severity="MEDIUM")
+        else:
+            if "net:unattributed_hub" not in node_ids:
+                add_node(
+                    "net:unattributed_hub",
+                    kind="network",
+                    label="OS Raw Socket (Unattributed)",
+                    subtitle="Host-wide SIO_RCVALL capture (no socket match)",
+                    severity="INFO",
+                    layer=max_proc_layer,
+                    details={"note": "Captured via host-wide IPv4 raw socket without a matching target TCP connection."},
+                )
+            add_edge("net:unattributed_hub", nid, f"{proto} SNI", severity="INFO")
 
     for req in summary.fake_net_requests[:16]:
         host = str(req.get("host") or "").strip()
@@ -584,7 +602,14 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
 def build_behavior_graph_html(summary: SessionSummary) -> str:
     """Render a self-contained, zero-CDN offline interactive HTML behavior graph."""
     graph_data = build_behavior_graph(summary)
-    safe_json = json.dumps(graph_data, ensure_ascii=False).replace("</", "<\\/")
+    safe_json = (
+        json.dumps(graph_data, ensure_ascii=False)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     title_text = f"VoidBox Behavior Graph - {graph_data['target_name']} [{graph_data['verdict']}]"
     title_esc = (
         title_text.replace("&", "&amp;")
@@ -775,7 +800,12 @@ function resetPositions() {{
 resetPositions();
 
 function esc(s) {{
-  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }}
 
 function applyTransform() {{

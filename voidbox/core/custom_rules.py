@@ -48,13 +48,14 @@ class CompiledCustomRule:
 
 
 def default_rule_dirs() -> list[Path]:
-    """Return deduplicated directories searched for external JSON/YAML heuristic rules."""
-    candidates: list[Path] = []
+    """Return deduplicated directories searched for external JSON/YAML heuristic rules (user overrides first)."""
+    candidates: list[Path] = [
+        get_writable_data_dir() / "rules",
+        get_app_dir() / "rules",
+    ]
     meipass = get_meipass_dir()
     if meipass is not None:
         candidates.append(meipass / "rules")
-    candidates.append(get_app_dir() / "rules")
-    candidates.append(get_writable_data_dir() / "rules")
 
     out: list[Path] = []
     seen: set[str] = set()
@@ -139,15 +140,31 @@ def load_custom_rules(extra_dirs: Optional[list[Path]] = None) -> list[CompiledC
     loaded: list[CompiledCustomRule] = []
     seen_ids: set[str] = set()
 
+    user_community = get_writable_data_dir() / "rules" / "community_rules.json"
+    skip_bundled_community = False
+    if extra_dirs is None and user_community.is_file():
+        try:
+            up = _parse_rule_file(user_community)
+            if isinstance(up, dict) and up.get("override_bundled") is True:
+                skip_bundled_community = True
+        except Exception:
+            pass
+
     for rule_dir in dirs:
         if not rule_dir.is_dir():
             continue
         files = sorted(
             p
             for p in rule_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in (".json", ".yaml", ".yml")
+            if p.is_file() and p.suffix.lower() in (".json", ".yaml", ".yml") and p.name.lower() != "allowlist.json"
         )
         for fpath in files:
+            if (
+                skip_bundled_community
+                and fpath.name.lower() == "community_rules.json"
+                and os.path.normcase(str(fpath.resolve())) != os.path.normcase(str(user_community.resolve()))
+            ):
+                continue
             try:
                 payload = _parse_rule_file(fpath)
             except Exception:
@@ -159,6 +176,11 @@ def load_custom_rules(extra_dirs: Optional[list[Path]] = None) -> list[CompiledC
                 continue
             for item in entries:
                 if not isinstance(item, dict):
+                    continue
+                if item.get("enabled") is False:
+                    rid = str(item.get("rule_id") or "").strip()
+                    if rid:
+                        seen_ids.add(rid)
                     continue
                 compiled = _compile_entry(item, str(fpath))
                 if compiled is None or compiled.rule.rule_id in seen_ids:

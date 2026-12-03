@@ -118,7 +118,23 @@ def _run_gui() -> int:
     from PyQt5.QtWidgets import QApplication
 
     from voidbox.core.controller import AnalysisController
+    from voidbox.core.paths import seed_sandbox_profile_decoys
     from voidbox.gui.main_window import VoidBoxMainWindow
+
+    seed_sandbox_profile_decoys()
+
+    # Prevent uncaught PyQt5 slot/timer exceptions from calling qFatal/abort() and skipping atexit firewall cleanup.
+    prev_excepthook = sys.excepthook
+
+    def _qt_safe_excepthook(exc_type, exc_value, exc_tb) -> None:
+        tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        _write_crash_log(tb_text)
+        try:
+            prev_excepthook(exc_type, exc_value, exc_tb)
+        except Exception:
+            pass
+
+    sys.excepthook = _qt_safe_excepthook
 
     # High-DPI setup must happen before the QApplication is constructed.
     if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy") and hasattr(

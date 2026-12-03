@@ -1431,6 +1431,272 @@ class VoidBoxTestSuite(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_v151_yara_uint16_and_fail_closed_modules(self) -> None:
+        """YARA evaluator supports uint16/uint32 offsets and fails closed on unsupported pe/elf modules."""
+        from voidbox.core.yara_engine import YaraEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            yar_path = Path(td) / "v151_checks.yar"
+            yar_path.write_text(
+                """
+rule PE_Header_And_String {
+    meta:
+        severity = "HIGH"
+        mitre = "T1027"
+        description = "Matches MZ header + marker"
+    strings:
+        $s = "VOIDBOX_PAYLOAD_TEST" ascii
+    condition:
+        uint16(0) == 0x5A4D and $s
+}
+
+rule Unsupported_PE_Module_FailClosed {
+    meta:
+        severity = "CRITICAL"
+    strings:
+        $s = "VOIDBOX_PAYLOAD_TEST" ascii
+    condition:
+        not pe.imports("kernel32.dll", "VirtualAlloc") and $s
+}
+""",
+                encoding="utf-8",
+            )
+            eng = YaraEngine(extra_dirs=[Path(td)], force_builtin=True)
+            self.assertGreaterEqual(eng.rule_count, 2)
+
+            pe_bytes = b"MZ\x90\x00" + b"\x00" * 60 + b"VOIDBOX_PAYLOAD_TEST"
+            non_pe_bytes = b"PK\x03\x04" + b"\x00" * 60 + b"VOIDBOX_PAYLOAD_TEST"
+
+            pe_hits = eng.scan_bytes(pe_bytes, target="sample.exe")
+            pe_names = [h.rule_name for h in pe_hits]
+            self.assertIn("PE_Header_And_String", pe_names)
+            self.assertNotIn("Unsupported_PE_Module_FailClosed", pe_names)
+
+            non_pe_hits = eng.scan_bytes(non_pe_bytes, target="archive.zip")
+            non_pe_names = [h.rule_name for h in non_pe_hits]
+            self.assertNotIn("PE_Header_And_String", non_pe_names)
+            self.assertNotIn("Unsupported_PE_Module_FailClosed", non_pe_names)
+
+    def test_v151_allowlist_domain_boundary_and_override(self) -> None:
+        """Domain allowlist enforces dot boundary so evil-microsoft.com is never ignored."""
+        from voidbox.core.allowlist import BaselineAllowlist
+
+        al = BaselineAllowlist(ignored_dns_suffixes=["microsoft.com"])
+        self.assertTrue(al.is_ignored_domain("microsoft.com"))
+        self.assertTrue(al.is_ignored_domain("update.microsoft.com"))
+        self.assertFalse(al.is_ignored_domain("evil-microsoft.com"))
+        self.assertFalse(al.is_ignored_domain("notmicrosoft.com"))
+
+    def test_v151_heuristics_reg_delete_zero_fakenet_and_path(self) -> None:
+        """Heuristics ignore REG_DELETE/DisableTaskMgr=0 & folder names, score FakeNet, gate unattributed SNI."""
+        from voidbox.core.event_bus import EventBus
+        from voidbox.core.heuristics import HeuristicEngine
+        from voidbox.core.models import EventCategory, Severity, TelemetryEvent
+
+        bus = EventBus()
+        eng = HeuristicEngine(bus)
+        # 1. REG_DELETE and DisableTaskMgr=0 must NOT trigger policy tampering
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=1,
+                timestamp_iso="2026-12-03T00:00:01Z",
+                elapsed_ms=10.0,
+                category=EventCategory.REGISTRY,
+                severity=Severity.INFO,
+                action="REG_DELETE",
+                target=r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableTaskMgr",
+                summary="Deleted DisableTaskMgr",
+                details={
+                    "key_path": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System",
+                    "value_name": "DisableTaskMgr",
+                },
+            )
+        )
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=2,
+                timestamp_iso="2026-12-03T00:00:02Z",
+                elapsed_ms=20.0,
+                category=EventCategory.REGISTRY,
+                severity=Severity.INFO,
+                action="REG_SET",
+                target=r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableTaskMgr",
+                summary="Re-enabled Task Manager",
+                details={
+                    "key_path": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System",
+                    "value_name": "DisableTaskMgr",
+                    "new_value": "0",
+                },
+            )
+        )
+        # 2. Sample running inside a folder named VoidBox_Test must NOT trigger VoidBox self-tamper
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=3,
+                timestamp_iso="2026-12-03T00:00:03Z",
+                elapsed_ms=30.0,
+                category=EventCategory.FILE,
+                severity=Severity.INFO,
+                action="FILE_MODIFIED",
+                target=r"C:\Samples\VoidBox_Test\scratch.tmp",
+                summary="Modified scratch file",
+                details={"path": r"C:\Samples\VoidBox_Test\scratch.tmp"},
+            )
+        )
+        # 3. Unattributed TLS SNI with unknown IP must NOT penalize the target
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=4,
+                timestamp_iso="2026-12-03T00:00:04Z",
+                elapsed_ms=40.0,
+                category=EventCategory.NETWORK,
+                severity=Severity.INFO,
+                pid=None,
+                action="TLS_SNI_CAPTURED",
+                target="background.example.com",
+                summary="TLS SNI background.example.com",
+                details={"domain": "background.example.com", "dst_ip": "198.51.100.99", "pid": None},
+            )
+        )
+        hit_ids = {h.rule_id for h in eng.get_hits()}
+        self.assertNotIn("DANG_TAMPER_POLICY_TOOL", hit_ids)
+        self.assertNotIn("DANG_TAMPER_VOIDBOX_FILES", hit_ids)
+        self.assertEqual(eng.get_score(), 0)
+
+        # 4. FAKE_NET_FOOLED MUST score SUSP_FAKE_NET_C2_BEACON (+35)
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=5,
+                timestamp_iso="2026-12-03T00:00:05Z",
+                elapsed_ms=50.0,
+                category=EventCategory.NETWORK,
+                severity=Severity.HIGH,
+                action="FAKE_NET_FOOLED",
+                target="c2.evil.test/gate.php",
+                summary="FakeNet fooled POST /gate.php",
+                details={"method": "POST", "host": "c2.evil.test", "path": "/gate.php"},
+            )
+        )
+        hit_ids = {h.rule_id for h in eng.get_hits()}
+        self.assertIn("SUSP_FAKE_NET_C2_BEACON", hit_ids)
+        self.assertGreaterEqual(eng.get_score(), 35)
+
+    def test_v151_fakenet_large_post_and_event_throttle(self) -> None:
+        """FakeNetSimulator drains large POST payloads without TCP RST and caps EventBus floods."""
+        import urllib.request
+        from voidbox.core.event_bus import EventBus
+        from voidbox.monitors.fake_net import FakeNetSimulator
+
+        bus = EventBus()
+        sim = FakeNetSimulator(bus, preferred_port=0)
+        sim.start()
+        try:
+            for _ in range(60):
+                if sim.listen_port > 0:
+                    break
+                time.sleep(0.025)
+            self.assertGreater(sim.listen_port, 0)
+            url = f"http://127.0.0.1:{sim.listen_port}/exfil"
+            payload = b"A" * (16 * 1024)
+            for _ in range(8):
+                req = urllib.request.Request(url, data=payload, method="POST")
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    _ = resp.read()
+            self.assertEqual(sim.fooled_count, 8)
+            fooled_events = [e for e in bus.get_all_events() if e.action == "FAKE_NET_FOOLED"]
+            self.assertEqual(len(fooled_events), 5)
+        finally:
+            sim.stop()
+
+    def test_v151_update_checker_changelog_extract_and_wsb_xml_escape(self) -> None:
+        """Changelog extractor, WSB XML escaper (Cyrillic + &), and Behavior Graph HTML XSS escaping."""
+        import xml.etree.ElementTree as ET
+        from voidbox.core.behavior_graph import build_behavior_graph_html
+        from voidbox.core.models import SessionSummary, TargetConfig, VerdictStatus
+        from voidbox.core.update_checker import extract_changelog_since
+        from voidbox.core.wsb_generator import WsbConfig, generate_wsb_xml
+        from voidbox.gui.widgets import _fallback_generate_wsb_xml
+
+        sample_md = (
+            "# Changelog\n\n"
+            "## [1.5.1] - 2026-12-03\n- Fixed High-DPI tables\n\n"
+            "## [1.5.0] - 2026-12-02\n- Added Behavior Map\n\n"
+            "## [1.4.3] - 2026-12-01\n- Older release\n"
+        )
+        extracted = extract_changelog_since(sample_md, "1.5.0")
+        self.assertIn("1.5.1", extracted)
+        self.assertIn("Fixed High-DPI tables", extracted)
+        self.assertNotIn("1.5.0", extracted)
+        self.assertNotIn("1.4.3", extracted)
+
+        tricky_path = r"C:\Users\Дмитро\Tools & Sandbox (v1.5)\Share"
+        xml1 = generate_wsb_xml(WsbConfig(host_share_dir=tricky_path, voidbox_dir=tricky_path))
+        root1 = ET.fromstring(xml1)
+        self.assertIn(tricky_path, [el.text for el in root1.findall(".//HostFolder")])
+
+        xml2 = _fallback_generate_wsb_xml(tricky_path, True, True, False, True, True)
+        root2 = ET.fromstring(xml2)
+        self.assertEqual(root2.findtext(".//HostFolder"), tricky_path)
+
+        xss_name = '</script><img src=x onerror="alert(1)">.exe'
+        summary = SessionSummary(
+            session_id="xss-test",
+            started_iso="2026-12-03T00:00:00Z",
+            config=TargetConfig(file_path=f"C:\\Samples\\{xss_name}"),
+            final_verdict=VerdictStatus.SUSPICIOUS,
+            final_score=40,
+            verdict_reason='Bad "quoted" <script>alert(1)</script>',
+        )
+        html_out = build_behavior_graph_html(summary)
+        self.assertNotIn("</script><img", html_out)
+        self.assertIn("\\u003c/script\\u003e", html_out)
+        self.assertIn("&quot;", html_out)
+
+    def test_v151_native_wevt_rstrtmgr_shared_read_and_gui_dpi(self) -> None:
+        """Native Win32 shared-read, DNS cache query, RestartManager, wevtapi subscriber, and Sandbox Cloak."""
+        from PyQt5.QtWidgets import QApplication
+        from voidbox.core.wevt_native import WevtPullSubscription
+        from voidbox.core.win32_native import (
+            find_locking_pids_rstrtmgr,
+            read_shared_file_bytes,
+            resolve_cached_dns_ips,
+        )
+        from voidbox.gui.main_window import VoidBoxMainWindow
+
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "Кирилиця & Тест.bin"
+            payload = b"MZ\x90\x00VOIDBOX_SHARED_READ_OK"
+            with open(f, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                data = read_shared_file_bytes(str(f), max_bytes=1024)
+            self.assertEqual(data, payload)
+            pids = find_locking_pids_rstrtmgr(str(f))
+            self.assertIsInstance(pids, list)
+
+        ips = resolve_cached_dns_ips("localhost")
+        self.assertIsInstance(ips, list)
+
+        sub = WevtPullSubscription("Application", "*[System[(EventID=999999)]]")
+        try:
+            _ = sub.open()
+            _ = sub.drain_xml_events(max_events=4)
+        finally:
+            sub.close()
+
+        from voidbox.core.controller import AnalysisController
+        app = QApplication.instance() or QApplication([])
+        win = VoidBoxMainWindow(AnalysisController())
+        try:
+            self.assertTrue(win.act_sandbox_cloak.isCheckable())
+            self.assertTrue(win.act_sandbox_cloak.isChecked())
+            self.assertTrue(hasattr(win, "_refresh_dpi_table_metrics"))
+            win._refresh_dpi_table_metrics()
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

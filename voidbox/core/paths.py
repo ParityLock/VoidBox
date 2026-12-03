@@ -114,3 +114,31 @@ def get_sandbox_share_dir() -> Optional[Path]:
         except Exception:
             continue
     return None
+
+
+def seed_sandbox_profile_decoys() -> int:
+    """Create realistic benign decoy documents strictly inside Windows Sandbox (WDAGUtilityAccount).
+
+    Never touches anything on a real host OS. Returns number of decoy files ensured.
+    """
+    user = os.environ.get("USERNAME", "").strip().lower()
+    if user != "wdagutilityaccount":
+        return 0
+    home = Path.home()
+    decoys = [
+        (home / "Documents" / "Q4_Invoice_Summary.txt", "Invoice #4812 - Paid 2026-10-14\n"),
+        (home / "Documents" / "Budget_2026.txt", "Quarterly Budget Notes - FY2026\n"),
+        (home / "Downloads" / "Shipping_Receipt_8821.txt", "Order #8821 delivered.\n"),
+        (home / "Pictures" / "Vacation_List.txt", "Packing checklist\n"),
+        (home / "Desktop" / "Work_Notes.txt", "Meeting notes and sprint follow-ups.\n"),
+    ]
+    created = 0
+    for fpath, content in decoys:
+        try:
+            fpath.parent.mkdir(parents=True, exist_ok=True)
+            if not fpath.exists():
+                fpath.write_text(content, encoding="utf-8")
+            created += 1
+        except Exception:
+            continue
+    return created

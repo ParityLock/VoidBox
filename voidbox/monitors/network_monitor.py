@@ -180,7 +180,18 @@ def _is_elevation_error(text: str) -> bool:
 
 def _is_no_rules_match(text: str) -> bool:
     low = text.lower()
-    return "no rules match" in low or "cannot find" in low
+    return (
+        "no rules match" in low
+        or "cannot find" in low
+        or "не знайдено" in low
+        or "немає правил" in low
+        or "правила не найдены" in low
+        or "не удается найти" in low
+    )
+
+
+def _console_encoding() -> str:
+    return "oem" if os.name == "nt" else "utf-8"
 
 
 def _extract_voidbox_rule_names(netsh_output: str, prefix: str = RULE_PREFIX) -> list[str]:
@@ -242,12 +253,12 @@ def _parse_ipconfig_displaydns(output: str) -> tuple[list[tuple[str, int]], dict
         if not val:
             continue
 
-        if "record name" in left_low:
+        if "record name" in left_low or "ім'я запису" in left_low or "имя записи" in left_low:
             rec_dom = val.rstrip(".").lower()
-            if rec_dom:
+            if rec_dom and "." in rec_dom and " " not in rec_dom:
                 current_domain = rec_dom
                 entries_map.setdefault(current_domain, 0)
-        elif "record type" in left_low:
+        elif "record type" in left_low or "тип запису" in left_low or "тип записи" in left_low:
             try:
                 rtype = int(val)
                 if current_domain and entries_map.get(current_domain, 0) == 0:
@@ -268,6 +279,12 @@ def _parse_ipconfig_displaydns(output: str) -> tuple[list[tuple[str, int]], dict
                 if entries_map.get(current_domain, 0) == 0:
                     ver = ipaddress.ip_address(norm).version
                     entries_map[current_domain] = 1 if ver == 4 else 28
+            elif "." in val and " " not in val and not val[0].isdigit():
+                # Locale-independent CNAME target fallback (domain-like RHS after ':')
+                cand_dom = val.rstrip(".").lower()
+                if cand_dom != current_domain and re.match(r"^[a-z0-9._-]+$", cand_dom):
+                    cnames.setdefault(cand_dom, set()).add(current_domain)
+                    entries_map.setdefault(cand_dom, 0)
 
     for _ in range(5):
         changed = False
@@ -356,7 +373,7 @@ class FirewallController:
                     cmd,
                     capture_output=True,
                     text=True,
-                    encoding="utf-8",
+                    encoding=_console_encoding(),
                     errors="replace",
                     timeout=timeout,
                     creationflags=_CREATE_NO_WINDOW,
@@ -373,11 +390,20 @@ class FirewallController:
             return True, out or "Ok."
         return False, combined or f"netsh exited with code {proc.returncode}"
 
+    def _rule_exists(self, rule_name: str) -> bool:
+        ok, out = self._run_netsh(
+            ["advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
+            timeout=5.0,
+        )
+        return bool(ok and rule_name.lower() in out.lower())
+
     def _delete_rule(self, rule_name: str) -> tuple[bool, str]:
+        if not self._rule_exists(rule_name):
+            return True, "Rule not present."
         ok, msg = self._run_netsh(
             ["advfirewall", "firewall", "delete", "rule", f"name={rule_name}"]
         )
-        if not ok and _is_no_rules_match(msg):
+        if not ok and (_is_no_rules_match(msg) or not self._rule_exists(rule_name)):
             return True, "Rule not present."
         return ok, msg
 
@@ -808,7 +834,7 @@ class NetworkAndDnsMonitor(BaseMonitor):
                 ["ipconfig", "/displaydns"],
                 capture_output=True,
                 text=True,
-                encoding="utf-8",
+                encoding=_console_encoding(),
                 errors="replace",
                 timeout=3.0,
                 creationflags=_CREATE_NO_WINDOW,
@@ -838,14 +864,23 @@ class NetworkAndDnsMonitor(BaseMonitor):
             return self._query_ipconfig_displaydns()
 
         domain_ips: dict[str, list[str]] = {}
-        if enrich_ips_for_new and not self._ipconfig_unavailable:
-            with self._lock:
-                has_new = any(
-                    dom not in self._baseline_dns_domains and dom not in self._dns_queries
-                    for dom, _ in cleaned_entries
+        with self._lock:
+            candidates = [
+                dom
+                for dom, _ in cleaned_entries
+                if (
+                    not enrich_ips_for_new
+                    or (dom not in self._baseline_dns_domains and dom not in self._dns_queries)
                 )
-            if has_new:
-                _, domain_ips = self._query_ipconfig_displaydns()
+            ]
+        # Locale-independent native cache lookup via dnsapi.DnsQuery_W(DNS_QUERY_NO_WIRE_QUERY)
+        for dom in candidates[:256]:
+            ips = win32_native.resolve_cached_dns_ips(dom)
+            if ips:
+                domain_ips[dom] = ips
+
+        if enrich_ips_for_new and candidates and not domain_ips and not self._ipconfig_unavailable:
+            _, domain_ips = self._query_ipconfig_displaydns()
 
         return cleaned_entries, domain_ips
 

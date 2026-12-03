@@ -19,6 +19,10 @@ try:
     dnsapi = ctypes.WinDLL("dnsapi", use_last_error=True)
 except Exception:
     dnsapi = None  # type: ignore[assignment]
+try:
+    rstrtmgr = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+except Exception:
+    rstrtmgr = None  # type: ignore[assignment]
 
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 WAIT_OBJECT_0 = 0x00000000
@@ -40,6 +44,7 @@ FILE_END = 2
 
 CREATE_SUSPENDED = 0x00000004
 CREATE_NEW_CONSOLE = 0x00000010
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
 CREATE_NO_WINDOW = 0x08000000
 NORMAL_PRIORITY_CLASS = 0x00000020
 
@@ -252,6 +257,21 @@ kernel32.SetFilePointerEx.argtypes = [
 ]
 kernel32.SetFilePointerEx.restype = wintypes.BOOL
 
+kernel32.ReadFile.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
+kernel32.ReadFile.restype = wintypes.BOOL
+
+kernel32.GetFileSizeEx.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(ctypes.c_int64),
+]
+kernel32.GetFileSizeEx.restype = wintypes.BOOL
+
 kernel32.CreateProcessW.argtypes = [
     wintypes.LPCWSTR,
     wintypes.LPWSTR,
@@ -422,8 +442,69 @@ if dnsapi is not None:
     try:
         dnsapi.DnsGetCacheDataTable.argtypes = [ctypes.POINTER(ctypes.POINTER(DNS_CACHE_ENTRY))]
         dnsapi.DnsGetCacheDataTable.restype = wintypes.BOOL
+        dnsapi.DnsQuery_W.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.WORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            ctypes.POINTER(wintypes.LPVOID),
+            wintypes.LPVOID,
+        ]
+        dnsapi.DnsQuery_W.restype = wintypes.LONG
         dnsapi.DnsFree.argtypes = [wintypes.LPVOID, ctypes.c_int]
         dnsapi.DnsFree.restype = None
+    except Exception:
+        pass
+
+
+class _FILETIME_RM(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class _RM_UNIQUE_PROCESS(ctypes.Structure):
+    _fields_ = [("dwProcessId", wintypes.DWORD), ("ProcessStartTime", _FILETIME_RM)]
+
+
+class _RM_PROCESS_INFO(ctypes.Structure):
+    _fields_ = [
+        ("Process", _RM_UNIQUE_PROCESS),
+        ("strAppName", wintypes.WCHAR * 256),
+        ("strServiceShortName", wintypes.WCHAR * 64),
+        ("ApplicationType", ctypes.c_int),
+        ("AppStatus", wintypes.ULONG),
+        ("TSSessionId", wintypes.DWORD),
+        ("bRestartable", wintypes.BOOL),
+    ]
+
+
+if rstrtmgr is not None:
+    try:
+        rstrtmgr.RmStartSession.argtypes = [
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+        ]
+        rstrtmgr.RmStartSession.restype = wintypes.DWORD
+        rstrtmgr.RmRegisterResources.argtypes = [
+            wintypes.DWORD,
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.LPCWSTR),
+            wintypes.UINT,
+            wintypes.LPVOID,
+            wintypes.UINT,
+            wintypes.LPVOID,
+        ]
+        rstrtmgr.RmRegisterResources.restype = wintypes.DWORD
+        rstrtmgr.RmGetList.argtypes = [
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(_RM_PROCESS_INFO),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        rstrtmgr.RmGetList.restype = wintypes.DWORD
+        rstrtmgr.RmEndSession.argtypes = [wintypes.DWORD]
+        rstrtmgr.RmEndSession.restype = wintypes.DWORD
     except Exception:
         pass
 
@@ -520,10 +601,115 @@ def open_tamper_resistant_append_file(path: str) -> IO[str]:
     return open(path, "a", encoding="utf-8", buffering=1)
 
 
+def read_shared_file_bytes(path: str, max_bytes: int = 16 * 1024 * 1024) -> Optional[bytes]:
+    """Read a file with FILE_SHARE_READ|WRITE|DELETE so locked/running dropped binaries succeed."""
+    h = kernel32.CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    if not h or h == INVALID_HANDLE_VALUE:
+        return None
+    try:
+        file_size = ctypes.c_int64(0)
+        if not kernel32.GetFileSizeEx(wintypes.HANDLE(h), ctypes.byref(file_size)):
+            return None
+        sz = int(file_size.value)
+        if sz == 0:
+            return b""
+        if sz < 0 or sz > max_bytes:
+            return None
+        buf = (ctypes.c_char * sz)()
+        read_n = wintypes.DWORD(0)
+        ok = kernel32.ReadFile(wintypes.HANDLE(h), buf, wintypes.DWORD(sz), ctypes.byref(read_n), None)
+        if not ok:
+            return None
+        return bytes(buf[: int(read_n.value)])
+    finally:
+        close_handle(int(h))
+
+
+def find_locking_pids_rstrtmgr(file_path: str) -> list[tuple[int, str]]:
+    """Query Win32 RestartManager (rstrtmgr.dll) for active processes holding an open handle to `file_path`."""
+    if rstrtmgr is None or not file_path:
+        return []
+    session_handle = wintypes.DWORD(0)
+    session_key = ctypes.create_unicode_buffer(64)
+    if rstrtmgr.RmStartSession(ctypes.byref(session_handle), 0, session_key) != 0:
+        return []
+    try:
+        files_arr = (wintypes.LPCWSTR * 1)(file_path)
+        if rstrtmgr.RmRegisterResources(session_handle, 1, files_arr, 0, None, 0, None) != 0:
+            return []
+        needed = wintypes.UINT(0)
+        count = wintypes.UINT(8)
+        reasons = wintypes.DWORD(0)
+        infos = (_RM_PROCESS_INFO * 8)()
+        rc = rstrtmgr.RmGetList(
+            session_handle,
+            ctypes.byref(needed),
+            ctypes.byref(count),
+            infos,
+            ctypes.byref(reasons),
+        )
+        if rc == 234 and needed.value > 0:  # ERROR_MORE_DATA
+            cap = min(int(needed.value), 32)
+            count = wintypes.UINT(cap)
+            infos = (_RM_PROCESS_INFO * cap)()
+            rc = rstrtmgr.RmGetList(
+                session_handle,
+                ctypes.byref(needed),
+                ctypes.byref(count),
+                infos,
+                ctypes.byref(reasons),
+            )
+        if rc != 0:
+            return []
+        out: list[tuple[int, str]] = []
+        for idx in range(int(count.value)):
+            pid = int(infos[idx].Process.dwProcessId)
+            name = str(infos[idx].strAppName or "").strip()
+            if pid > 0:
+                out.append((pid, name))
+        return out
+    except Exception:
+        return []
+    finally:
+        try:
+            rstrtmgr.RmEndSession(session_handle)
+        except Exception:
+            pass
+
+
+def _build_unicode_environment_block(extra_env: dict[str, str]) -> ctypes.Array[ctypes.c_wchar]:
+    merged: dict[str, str] = {}
+    orig_case: dict[str, str] = {}
+    for k, v in os.environ.items():
+        if not k or "=" in k or "\x00" in k or "\x00" in v:
+            continue
+        kl = k.upper()
+        merged[kl] = v
+        orig_case[kl] = k
+    for k, v in extra_env.items():
+        if not k or "=" in k or "\x00" in k or "\x00" in str(v):
+            continue
+        kl = k.upper()
+        merged[kl] = str(v)
+        orig_case.setdefault(kl, k)
+    parts = [f"{orig_case[kl]}={merged[kl]}" for kl in sorted(merged.keys())]
+    block_str = "\x00".join(parts) + "\x00\x00"
+    return ctypes.create_unicode_buffer(block_str)
+
+
 def create_suspended_process(
     command_line: str,
     cwd: Optional[str] = None,
     no_window: bool = False,
+    extra_env: Optional[dict[str, str]] = None,
 ) -> tuple[int, int, int]:
     """Spawn a target process in CREATE_SUSPENDED state and return (pid, hProcess, hThread)."""
     si = STARTUPINFOW()
@@ -531,6 +717,11 @@ def create_suspended_process(
     pi = PROCESS_INFORMATION()
     flags = CREATE_SUSPENDED | NORMAL_PRIORITY_CLASS
     flags |= CREATE_NO_WINDOW if no_window else CREATE_NEW_CONSOLE
+
+    env_buf = None
+    if extra_env:
+        env_buf = _build_unicode_environment_block(extra_env)
+        flags |= CREATE_UNICODE_ENVIRONMENT
 
     cmd_buf = ctypes.create_unicode_buffer(command_line)
     ok = kernel32.CreateProcessW(
@@ -540,7 +731,7 @@ def create_suspended_process(
         None,
         False,
         flags,
-        None,
+        ctypes.cast(env_buf, wintypes.LPVOID) if env_buf is not None else None,
         cwd or None,
         ctypes.byref(si),
         ctypes.byref(pi),
@@ -668,6 +859,65 @@ def get_dns_cache_entries() -> list[tuple[str, int]]:
             except Exception:
                 pass
     return entries
+
+
+class _DNS_RECORD_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("pNext", wintypes.LPVOID),
+        ("pName", wintypes.LPWSTR),
+        ("wType", wintypes.WORD),
+        ("wDataLength", wintypes.WORD),
+        ("Flags", wintypes.DWORD),
+        ("dwTtl", wintypes.DWORD),
+        ("dwReserved", wintypes.DWORD),
+    ]
+
+
+def resolve_cached_dns_ips(domain: str) -> list[str]:
+    """Resolve cached IPv4/IPv6 records for `domain` from local Windows DNS cache ONLY (no wire traffic, locale-safe)."""
+    if dnsapi is None or not domain:
+        return []
+    DNS_QUERY_NO_WIRE_QUERY = 0x00000010
+    hdr_size = ctypes.sizeof(_DNS_RECORD_HEADER)
+    ips: list[str] = []
+    for qtype in (1, 28):  # A (1), AAAA (28)
+        res_ptr = wintypes.LPVOID(0)
+        try:
+            rc = dnsapi.DnsQuery_W(
+                domain,
+                wintypes.WORD(qtype),
+                wintypes.DWORD(DNS_QUERY_NO_WIRE_QUERY),
+                None,
+                ctypes.byref(res_ptr),
+                None,
+            )
+            if rc != 0 or not res_ptr.value:
+                continue
+            curr = int(res_ptr.value)
+            steps = 0
+            while curr and steps < 32:
+                steps += 1
+                hdr = _DNS_RECORD_HEADER.from_address(curr)
+                if hdr.wType == 1 and hdr.wDataLength >= 4:
+                    raw4 = ctypes.string_at(curr + hdr_size, 4)
+                    ip_s = socket.inet_ntop(socket.AF_INET, raw4)
+                    if ip_s not in ips:
+                        ips.append(ip_s)
+                elif hdr.wType == 28 and hdr.wDataLength >= 16:
+                    raw6 = ctypes.string_at(curr + hdr_size, 16)
+                    ip_s = socket.inet_ntop(socket.AF_INET6, raw6)
+                    if ip_s not in ips:
+                        ips.append(ip_s)
+                curr = int(hdr.pNext or 0)
+        except Exception:
+            continue
+        finally:
+            if res_ptr.value:
+                try:
+                    dnsapi.DnsFree(res_ptr, 1)
+                except Exception:
+                    pass
+    return ips
 
 
 def kill_tcp_connection(local_ip: str, local_port: int, remote_ip: str, remote_port: int) -> bool:

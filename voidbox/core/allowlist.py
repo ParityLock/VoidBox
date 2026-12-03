@@ -35,7 +35,11 @@ class BaselineAllowlist:
         low = (domain or "").strip().lower().rstrip(".")
         if not low:
             return False
-        return any(low == sfx.lstrip(".") or low.endswith(sfx) for sfx in self.ignored_dns_suffixes)
+        for sfx in self.ignored_dns_suffixes:
+            clean = sfx.strip().lower().lstrip(".").rstrip(".")
+            if clean and (low == clean or low.endswith("." + clean)):
+                return True
+        return False
 
 
 def _candidate_allowlist_paths(extra_paths: Optional[list[Path]] = None) -> list[Path]:
@@ -68,7 +72,19 @@ def load_baseline_allowlist(extra_paths: Optional[list[Path]] = None) -> Baselin
     frag_seen: set[str] = set()
     dns_seen: set[str] = set()
 
-    for path in _candidate_allowlist_paths(extra_paths):
+    user_override = get_writable_data_dir() / "rules" / "allowlist.json"
+    candidates = _candidate_allowlist_paths(extra_paths)
+    # If the user saved a full authoritative allowlist via RulesEditorDialog (`override_bundled: true`),
+    # load only the user override (+ any explicit extra_paths) so deleted entries stay deleted.
+    if user_override.is_file():
+        try:
+            u_payload = json.loads(user_override.read_text(encoding="utf-8"))
+            if isinstance(u_payload, dict) and u_payload.get("override_bundled") is True:
+                candidates = [user_override.resolve()] + [p.resolve() for p in (extra_paths or []) if p.is_file()]
+        except Exception:
+            pass
+
+    for path in candidates:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except Exception:

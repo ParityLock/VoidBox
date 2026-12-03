@@ -267,7 +267,7 @@ class SelfProtectWatchdog(BaseMonitor):
         if _PROTECTED_TOOL_RE.search(text):
             return True
         text_lower = text.lower()
-        if self.own_process_name:
+        if self.own_process_name and self.own_process_name.lower() not in ("python.exe", "pythonw.exe", "py.exe"):
             name_pat = rf"(?<![a-z0-9_]){re.escape(self.own_process_name)}(?![a-z0-9_])"
             if re.search(name_pat, text_lower):
                 return True

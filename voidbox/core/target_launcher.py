@@ -457,7 +457,7 @@ def inspect_pe_metadata(path: str) -> dict[str, Any]:
         if marker.encode("ascii") in data or marker.encode("utf-16-le") in data:
             anti_vm_indicators.append(marker)
 
-    return {
+    result: dict[str, Any] = {
         "is_pe": True,
         "machine": machine_str,
         "subsystem": subsystem_str,
@@ -471,6 +471,14 @@ def inspect_pe_metadata(path: str) -> dict[str, Any]:
         "suspicious_apis": suspicious_apis,
         "anti_vm_indicators": anti_vm_indicators,
     }
+    deep = inspect_pe_deep(path, raw_data=data)
+    if deep:
+        result["deep_sections"] = deep.get("sections", [])
+        result["packers"] = deep.get("packers", [])
+        result["rwx_sections"] = deep.get("rwx_sections", [])
+        result["suspicious_imports"] = deep.get("suspicious_imports", {})
+        result["imported_dlls"] = deep.get("imported_dlls", [])
+    return result
 
 
 def _resolve_system_exe(name: str) -> str:
@@ -691,13 +699,6 @@ def build_target_metadata(config: TargetConfig) -> TargetMetadata:
 
         pe_info = inspect_pe_metadata(str(p))
         if pe_info.get("is_pe"):
-            deep = inspect_pe_deep(str(p))
-            if deep:
-                pe_info["deep_sections"] = deep.get("sections", [])
-                pe_info["packers"] = deep.get("packers", [])
-                pe_info["rwx_sections"] = deep.get("rwx_sections", [])
-                pe_info["suspicious_imports"] = deep.get("suspicious_imports", {})
-                pe_info["imported_dlls"] = deep.get("imported_dlls", [])
             if ext not in (".exe", ".dll", ".sys", ".scr", ".com", ".ocx", ".cpl", ".drv", ".efi", ""):
                 notes.append(f"File has non-PE extension '{ext}' but contains a valid PE header")
             if pe_info.get("packers"):
@@ -743,21 +744,13 @@ def launch_suspended_in_job(
     job_mgr: JobObjectManager,
     extra_env: Optional[dict[str, str]] = None,
 ) -> tuple[int, int, int, str]:
-    """Create the target process suspended and immediately assign it to the Job Object."""
+    """Create the target process suspended with an isolated environment block and assign it to the Job Object."""
     cmd_line, cwd, primary_exe_path = build_launch_command(config)
-    saved_env: dict[str, Optional[str]] = {}
-    if extra_env:
-        for k, v in extra_env.items():
-            saved_env[k] = os.environ.get(k)
-            os.environ[k] = v
-    try:
-        pid, h_process, h_thread = create_suspended_process(cmd_line, cwd=cwd)
-    finally:
-        for k, old_v in saved_env.items():
-            if old_v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = old_v
+    pid, h_process, h_thread = create_suspended_process(
+        cmd_line,
+        cwd=cwd,
+        extra_env=extra_env,
+    )
     try:
         job_mgr.assign_process(h_process)
     except Exception:

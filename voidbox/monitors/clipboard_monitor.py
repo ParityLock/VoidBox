@@ -71,65 +71,88 @@ def detect_clickfix_clipboard_cmd(text: str) -> Optional[str]:
     return None
 
 
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+_user32.GetClipboardSequenceNumber.argtypes = []
+_user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+
+_user32.GetClipboardOwner.argtypes = []
+_user32.GetClipboardOwner.restype = wintypes.HWND
+
+_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+_user32.OpenClipboard.argtypes = [wintypes.HWND]
+_user32.OpenClipboard.restype = wintypes.BOOL
+
+_user32.CloseClipboard.argtypes = []
+_user32.CloseClipboard.restype = wintypes.BOOL
+
+_user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+_user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+
+_user32.GetClipboardData.argtypes = [wintypes.UINT]
+_user32.GetClipboardData.restype = wintypes.HANDLE
+
+_kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+_kernel32.GlobalLock.restype = wintypes.LPVOID
+
+_kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+_kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+_kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+_kernel32.GlobalSize.restype = ctypes.c_size_t
+
+
 def _get_clipboard_sequence_number() -> int:
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
-        return int(user32.GetClipboardSequenceNumber())
+        return int(_user32.GetClipboardSequenceNumber())
     except Exception:
         return 0
 
 
 def _get_clipboard_owner_pid() -> Optional[int]:
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetClipboardOwner.restype = wintypes.HWND
-        hwnd = user32.GetClipboardOwner()
+        hwnd = _user32.GetClipboardOwner()
         if not hwnd:
             return None
         pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
         return int(pid.value) if pid.value else None
     except Exception:
         return None
 
 
 def _read_clipboard_unicode_text(max_chars: int = 8192) -> Optional[str]:
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.OpenClipboard.restype = wintypes.BOOL
-    user32.CloseClipboard.restype = wintypes.BOOL
-    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
-    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = wintypes.LPVOID
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.restype = wintypes.BOOL
-
-    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+    if not _user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
         return None
-    if not user32.OpenClipboard(None):
+    if not _user32.OpenClipboard(None):
         return None
     try:
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        handle = _user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
             return None
-        ptr = kernel32.GlobalLock(handle)
+        byte_size = int(_kernel32.GlobalSize(wintypes.HGLOBAL(handle)))
+        if byte_size <= 0:
+            return ""
+        avail_wchars = byte_size // 2
+        if avail_wchars <= 0:
+            return ""
+        ptr = _kernel32.GlobalLock(wintypes.HGLOBAL(handle))
         if not ptr:
             return None
         try:
-            text = ctypes.wstring_at(ptr)
-            return text[:max_chars] if text else ""
+            read_wchars = min(max_chars, avail_wchars)
+            raw = ctypes.wstring_at(ptr, read_wchars)
+            return raw.split("\x00", 1)[0] if raw else ""
         finally:
-            kernel32.GlobalUnlock(handle)
+            _kernel32.GlobalUnlock(wintypes.HGLOBAL(handle))
     except Exception:
         return None
     finally:
         try:
-            user32.CloseClipboard()
+            _user32.CloseClipboard()
         except Exception:
             pass
 

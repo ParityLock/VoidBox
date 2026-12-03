@@ -16,6 +16,9 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+import struct
+import threading
+import time
 from typing import Any, Optional
 
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
@@ -311,11 +314,66 @@ def _parse_size_literal(tok: str) -> Optional[int]:
     return val
 
 
-def _eval_condition(condition: str, hit_counts: dict[str, int], data_len: int) -> bool:
+_INT_READERS: dict[str, tuple[str, int]] = {
+    "uint8": ("<B", 1),
+    "int8": ("<b", 1),
+    "uint16": ("<H", 2),
+    "int16": ("<h", 2),
+    "uint32": ("<I", 4),
+    "int32": ("<i", 4),
+    "uint16be": (">H", 2),
+    "int16be": (">h", 2),
+    "uint32be": (">I", 4),
+    "int32be": (">i", 4),
+}
+
+
+def _parse_int_token(raw: str) -> Optional[int]:
+    s = raw.strip().lower()
+    try:
+        return int(s, 16) if s.startswith("0x") else int(s, 10)
+    except ValueError:
+        return None
+
+
+def _eval_condition(condition: str, hit_counts: dict[str, int], data_len: int, data: bytes = b"") -> bool:
     """Safe, dependency-free YARA condition evaluator (no eval())."""
     expr = condition.strip()
     if not expr:
         return False
+
+    # Unsupported external YARA modules (pe.*, elf.*, dotnet.*, hash.*, math.*) cannot be
+    # evaluated accurately without libyara; fail closed rather than risking `not pe.imports(...)` FPs.
+    if re.search(r"\b(?:pe|elf|dotnet|math|hash|cuckoo|magic)\s*\.", expr, re.IGNORECASE):
+        return False
+
+    # Evaluate integer offset readers: e.g. uint16(0) == 0x5A4D or 0x5A4D == uint16(0)
+    def _eval_int_cmp(fn_name: str, off_str: str, op: str, val_str: str, swapped: bool = False) -> str:
+        spec = _INT_READERS.get(fn_name.lower())
+        off = _parse_int_token(off_str)
+        rhs = _parse_int_token(val_str)
+        if spec is None or off is None or rhs is None or off < 0:
+            return "FALSE"
+        fmt, width = spec
+        if off + width > len(data):
+            return "FALSE"
+        lhs = int(struct.unpack_from(fmt, data, off)[0])
+        a, b = (rhs, lhs) if swapped else (lhs, rhs)
+        ops = {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}
+        return "TRUE" if ops.get(op, False) else "FALSE"
+
+    expr = re.sub(
+        r"\b(u?int(?:8|16|32)(?:be)?)\s*\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)\s*(==|!=|<=|>=|<|>)\s*(0x[0-9a-fA-F]+|-?\d+)",
+        lambda m: _eval_int_cmp(m.group(1), m.group(2), m.group(3), m.group(4), swapped=False),
+        expr,
+        flags=re.IGNORECASE,
+    )
+    expr = re.sub(
+        r"(0x[0-9a-fA-F]+|-?\d+)\s*(==|!=|<=|>=|<|>)\s*\b(u?int(?:8|16|32)(?:be)?)\s*\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)",
+        lambda m: _eval_int_cmp(m.group(3), m.group(4), m.group(2), m.group(1), swapped=True),
+        expr,
+        flags=re.IGNORECASE,
+    )
 
     # Replace quantifier phrases like "2 of ($a*)", "any of them", "all of them"
     def _replace_of(m: re.Match[str]) -> str:
@@ -407,6 +465,11 @@ def _eval_condition(condition: str, hit_counts: dict[str, int], data_len: int) -
 
     expr = re.sub(r"\$[A-Za-z0-9_]+", _replace_var, expr)
 
+    # Reject if unrecognized identifiers/syntax remain after substituting known primitives
+    leftover = re.sub(r"\(|\)|\b(?:TRUE|FALSE|AND|OR|NOT)\b|\s+", "", expr, flags=re.IGNORECASE)
+    if leftover:
+        return False
+
     # Tokenize boolean expression: TRUE, FALSE, AND, OR, NOT, (, )
     tokens = re.findall(r"\(|\)|\b(?:TRUE|FALSE|AND|OR|NOT)\b", expr.upper())
     if not tokens:
@@ -488,6 +551,7 @@ class YaraEngine:
     """Loads `.yar`/`.yara` rules and scans files or memory buffers."""
 
     def __init__(self, extra_dirs: Optional[list[Path]] = None, force_builtin: bool = False) -> None:
+        self._lock = threading.RLock()
         self._extra_dirs = list(extra_dirs or [])
         self._force_builtin = force_builtin
         self._builtin_rules: list[_BuiltinRule] = []
@@ -498,24 +562,33 @@ class YaraEngine:
 
     @property
     def rule_count(self) -> int:
-        return len(self._builtin_rules)
+        with self._lock:
+            return len(self._builtin_rules)
 
     @property
     def engine_name(self) -> str:
-        return self._engine_name
+        with self._lock:
+            return self._engine_name
 
     @property
     def loaded_files(self) -> list[str]:
-        return list(self._loaded_files)
+        with self._lock:
+            return list(self._loaded_files)
 
     def reload(self) -> int:
-        self._builtin_rules = []
-        self._native_rules = None
-        self._loaded_files = []
-        self._engine_name = "builtin"
+        new_builtin: list[_BuiltinRule] = []
+        new_native: Any = None
+        new_files: list[str] = []
+        new_engine: str = "builtin"
 
         filepaths_map: dict[str, str] = {}
-        for ydir in discover_yara_dirs(self._extra_dirs):
+        # Load user custom YARA directory first so user rules take priority on duplicate names
+        seen_rule_names: set[str] = set()
+        dirs = discover_yara_dirs(self._extra_dirs)
+        user_yara = get_writable_data_dir() / "rules" / "yara"
+        dirs.sort(key=lambda d: 0 if os.path.normcase(str(d)) == os.path.normcase(str(user_yara)) else 1)
+
+        for ydir in dirs:
             for fp in sorted(ydir.glob("*.yar*")):
                 if fp.suffix.lower() not in {".yar", ".yara"} or not fp.is_file():
                     continue
@@ -524,29 +597,40 @@ class YaraEngine:
                     src = fp.read_text(encoding="utf-8", errors="replace")
                 except Exception:
                     continue
-                parsed = _parse_yara_source(src, namespace=ns)
+                parsed = [r for r in _parse_yara_source(src, namespace=ns) if r.name not in seen_rule_names]
+                for r in parsed:
+                    seen_rule_names.add(r.name)
                 if parsed:
-                    self._builtin_rules.extend(parsed)
-                    self._loaded_files.append(str(fp))
-                    filepaths_map[ns] = str(fp)
+                    new_builtin.extend(parsed)
+                    new_files.append(str(fp))
+                    filepaths_map[f"{len(filepaths_map)}_{ns}"] = str(fp)
 
         if not self._force_builtin and _native_yara is not None and filepaths_map:
             try:
-                self._native_rules = _native_yara.compile(filepaths=filepaths_map)
-                self._engine_name = "yara-python"
+                new_native = _native_yara.compile(filepaths=filepaths_map)
+                new_engine = "yara-python"
             except Exception:
-                self._native_rules = None
-                self._engine_name = "builtin"
+                new_native = None
+                new_engine = "builtin"
 
-        return len(self._builtin_rules)
+        with self._lock:
+            self._builtin_rules = new_builtin
+            self._native_rules = new_native
+            self._loaded_files = new_files
+            self._engine_name = new_engine
+            return len(self._builtin_rules)
 
     def scan_bytes(self, data: bytes, target: str, source_type: str = "memory") -> list[YaraMatch]:
         if not data:
             return []
 
-        if self._native_rules is not None:
+        with self._lock:
+            native_rules = self._native_rules
+            builtin_snapshot = list(self._builtin_rules)
+
+        if native_rules is not None:
             try:
-                raw_matches = self._native_rules.match(data=data)
+                raw_matches = native_rules.match(data=data)
                 results: list[YaraMatch] = []
                 for rm in raw_matches:
                     meta = getattr(rm, "meta", {}) or {}
@@ -576,7 +660,7 @@ class YaraEngine:
         # Built-in pure-Python YARA scanner
         data_len = len(data)
         results = []
-        for rule in self._builtin_rules:
+        for rule in builtin_snapshot:
             hit_counts: dict[str, int] = {}
             matched_idents: list[str] = []
             for cs in rule.strings:
@@ -593,7 +677,7 @@ class YaraEngine:
                 if cnt > 0:
                     matched_idents.append(cs.ident)
 
-            if _eval_condition(rule.condition, hit_counts, data_len):
+            if _eval_condition(rule.condition, hit_counts, data_len, data):
                 results.append(
                     YaraMatch(
                         rule_name=rule.name,
@@ -612,11 +696,25 @@ class YaraEngine:
 
     def scan_file(self, path: str | Path, max_bytes: int = 8 * 1024 * 1024) -> list[YaraMatch]:
         p = Path(path)
-        if not p.is_file():
-            return []
-        try:
-            with p.open("rb") as fh:
-                data = fh.read(max_bytes)
-        except Exception:
+        data: Optional[bytes] = None
+        for delay in (0.0, 0.04, 0.09, 0.18):
+            if delay > 0.0:
+                time.sleep(delay)
+            if os.name == "nt":
+                try:
+                    from voidbox.core.win32_native import read_shared_file_bytes
+
+                    data = read_shared_file_bytes(str(p), max_bytes=max_bytes)
+                except Exception:
+                    data = None
+            if data is None and p.is_file():
+                try:
+                    with p.open("rb") as fh:
+                        data = fh.read(max_bytes)
+                except Exception:
+                    data = None
+            if data:
+                break
+        if not data:
             return []
         return self.scan_bytes(data, target=str(p), source_type="file")

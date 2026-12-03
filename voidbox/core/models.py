@@ -105,6 +105,7 @@ class TargetConfig(_SerializableMixin):
     auto_kill_on_malicious: bool = False
     quarantine_dropped_files: bool = True
     fake_net_enabled: bool = False
+    sandbox_cloak_enabled: bool = True
 
 
 @dataclass

@@ -161,45 +161,74 @@ class QuarantineManager:
 
     def __init__(self, session_dirs: list[Path], zip_password: str = "infected") -> None:
         self._session_dirs = list(session_dirs)
+        self._norm_session_dirs = [os.path.normcase(os.path.abspath(str(d))) for d in self._session_dirs]
         self._zip_password = zip_password
         self._lock = threading.Lock()
         self._seen_hashes: set[str] = set()
+        self._next_seq: int = 0
         self._records: list[dict[str, Any]] = []
-        self._raw_entries: list[tuple[str, bytes]] = []
+
+    def _is_own_report_file(self, src: Path) -> bool:
+        try:
+            norm = os.path.normcase(os.path.abspath(str(src)))
+        except Exception:
+            norm = str(src).lower()
+        if norm.endswith((".quarantine", "quarantine_infected.zip", "events.jsonl", "report.json", "analysis_report.md", "behavior_graph.html", "capture_lite.pcap")):
+            return True
+        for sdir in self._norm_session_dirs:
+            if norm == sdir or norm.startswith(sdir + os.sep):
+                return True
+        if "\\voidbox_reports\\" in norm or "\\sandboxshare\\reports\\" in norm:
+            return True
+        return False
 
     def capture_file(self, source_path: str | Path, elapsed_ms: float = 0.0) -> Optional[dict[str, Any]]:
         """Safely copy a dropped file into `<session>/quarantine/<filename><ext>.quarantine`."""
+        rec, _ = self.capture_file_with_bytes(source_path, elapsed_ms=elapsed_ms)
+        return rec
+
+    def capture_file_with_bytes(
+        self,
+        source_path: str | Path,
+        elapsed_ms: float = 0.0,
+    ) -> tuple[Optional[dict[str, Any]], bytes]:
+        """Copy dropped file using FILE_SHARE_READ|WRITE|DELETE and return `(record, raw_bytes)`."""
         src = Path(source_path)
+        if self._is_own_report_file(src):
+            return None, b""
+
         data: Optional[bytes] = None
-        for attempt in range(3):
-            if not src.is_file():
-                if attempt < 2:
-                    time.sleep(0.06)
-                    continue
-                return None
-            try:
-                size = src.stat().st_size
-                if size <= 0 or size > _MAX_FILE_BYTES:
-                    if size == 0 and attempt < 2:
-                        time.sleep(0.06)
-                        continue
-                    return None
-                data = src.read_bytes()
+        for delay in (0.0, 0.05, 0.12, 0.25):
+            if delay > 0.0:
+                time.sleep(delay)
+            if os.name == "nt":
+                try:
+                    from voidbox.core.win32_native import read_shared_file_bytes
+
+                    data = read_shared_file_bytes(str(src), max_bytes=_MAX_FILE_BYTES)
+                except Exception:
+                    data = None
+            if data is None and src.is_file():
+                try:
+                    sz = src.stat().st_size
+                    if 0 < sz <= _MAX_FILE_BYTES:
+                        data = src.read_bytes()
+                    elif sz > _MAX_FILE_BYTES:
+                        return None, b""
+                except Exception:
+                    data = None
+            if data:
                 break
-            except Exception:
-                if attempt < 2:
-                    time.sleep(0.06)
-                    continue
-                return None
         if not data:
-            return None
+            return None, b""
 
         sha256 = hashlib.sha256(data).hexdigest().lower()
         with self._lock:
-            if sha256 in self._seen_hashes or len(self._records) >= _MAX_FILES_PER_SESSION:
-                return None
+            if sha256 in self._seen_hashes or self._next_seq >= _MAX_FILES_PER_SESSION:
+                return None, data
             self._seen_hashes.add(sha256)
-            seq_idx = len(self._records) + 1
+            self._next_seq += 1
+            seq_idx = self._next_seq
 
         safe_base = f"{src.name}.quarantine"
         saved_paths: list[str] = []
@@ -216,7 +245,7 @@ class QuarantineManager:
                 continue
 
         if not saved_paths:
-            return None
+            return None, data
 
         q_name = Path(saved_paths[0]).name
         zip_arcname = q_name[:-len(".quarantine")] if q_name.endswith(".quarantine") else src.name
@@ -226,6 +255,7 @@ class QuarantineManager:
             "original_path": str(src),
             "quarantine_name": q_name,
             "quarantine_path": saved_paths[0],
+            "zip_arcname": zip_arcname,
             "size_bytes": len(data),
             "sha256": sha256,
             "elapsed_ms": round(elapsed_ms, 1),
@@ -233,19 +263,36 @@ class QuarantineManager:
         }
         with self._lock:
             self._records.append(record)
-            self._raw_entries.append((zip_arcname, data))
-        return record
+        return record, data
 
     def get_records(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._records)
 
     def finalize_archives(self) -> list[str]:
-        """Write `manifest.json` and password-protected `quarantine_infected.zip` (pw: infected)."""
+        """Write `manifest.json` and password-protected `quarantine_infected.zip` (pw: infected) streaming from disk."""
         with self._lock:
             records = list(self._records)
-            raw_entries = list(self._raw_entries)
         if not records:
+            return []
+
+        raw_entries: list[tuple[str, bytes]] = []
+        used_arcnames: set[str] = set()
+        for rec in records:
+            qpath = Path(str(rec.get("quarantine_path") or ""))
+            if not qpath.is_file():
+                continue
+            try:
+                blob = qpath.read_bytes()
+            except Exception:
+                continue
+            arc = str(rec.get("zip_arcname") or rec.get("original_name") or qpath.stem)
+            if arc in used_arcnames:
+                arc = f"{int(rec.get('id', 0)):02d}_{arc}"
+            used_arcnames.add(arc)
+            raw_entries.append((arc, blob))
+
+        if not raw_entries:
             return []
 
         written: list[str] = []

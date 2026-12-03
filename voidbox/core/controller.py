@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import hashlib
 import threading
 import time
 import uuid
@@ -108,6 +109,8 @@ class AnalysisController:
         self._yara_matches: list[dict[str, Any]] = []
         self._yara_seen_keys: set[tuple[str, str, str]] = set()
         self._yara_scanned_files: set[str] = set()
+        self._yara_scanned_hashes: set[str] = set()
+        self._drop_threads: list[threading.Thread] = []
         self._kill_switch: KillSwitchRecord = KillSwitchRecord()
         self._last_summary: Optional[SessionSummary] = None
 
@@ -143,9 +146,13 @@ class AnalysisController:
         return self.heuristics.get_rules_catalog()
 
     def reload_yara_and_rules(self) -> tuple[int, int]:
-        """Reload YARA signatures, external community rules, and allowlist.json."""
+        """Reload YARA signatures, external community rules, and allowlist.json across active monitors."""
         yara_count = self.yara_engine.reload()
         custom_count = self.heuristics.reload_rules_and_allowlist()
+        if self._file_mon is not None:
+            self._file_mon.reload_allowlist()
+        if self._tls_mon is not None:
+            self._tls_mon.reload_allowlist()
         return yara_count, custom_count
 
     def get_blacklist(self) -> list[dict[str, str]]:
@@ -228,6 +235,8 @@ class AnalysisController:
             self._yara_matches = []
             self._yara_seen_keys = set()
             self._yara_scanned_files = set()
+            self._yara_scanned_hashes = set()
+            self._drop_threads = []
             self._kill_switch = KillSwitchRecord()
             self._export_paths = []
             self._last_summary = None
@@ -378,20 +387,31 @@ class AnalysisController:
             for mon in monitors:
                 mon.wait_ready(timeout=3.0)
 
-            extra_env: Optional[dict[str, str]] = None
+            extra_env: dict[str, str] = {}
+            if self._is_sandbox and config.sandbox_cloak_enabled:
+                extra_env.update(
+                    {
+                        "USERNAME": "Alex",
+                        "USERDOMAIN": "DESKTOP-7R4K92P",
+                        "USERDOMAIN_ROAMINGPROFILE": "DESKTOP-7R4K92P",
+                        "COMPUTERNAME": "DESKTOP-7R4K92P",
+                    }
+                )
             if self._fake_net_mon is not None and self._fake_net_mon.proxy_url:
                 purl = self._fake_net_mon.proxy_url
-                extra_env = {
-                    "HTTP_PROXY": purl,
-                    "HTTPS_PROXY": purl,
-                    "http_proxy": purl,
-                    "https_proxy": purl,
-                }
+                extra_env.update(
+                    {
+                        "HTTP_PROXY": purl,
+                        "HTTPS_PROXY": purl,
+                        "http_proxy": purl,
+                        "https_proxy": purl,
+                    }
+                )
 
             pid, h_proc, h_thread, launched_exe = launch_suspended_in_job(
                 config,
                 self._job_mgr,
-                extra_env=extra_env,
+                extra_env=extra_env or None,
             )
             self._root_pid = pid
             self._process_mon.register_root_pid(
@@ -803,48 +823,105 @@ class AnalysisController:
                 details=ym_dict,
             )
 
-    def _on_dropped_file(self, file_path: str) -> None:
-        """Handle dropped executables/scripts: run YARA scan + capture to quarantine."""
-        self._scan_dropped_file_yara(file_path)
-        qm = self._quarantine
-        if qm is None or not file_path:
-            return
+    def _register_drop_thread(self, th: threading.Thread) -> None:
+        with self._lock:
+            self._drop_threads = [t for t in self._drop_threads if t.is_alive()]
+            if len(self._drop_threads) < 64:
+                self._drop_threads.append(th)
 
-        def _quarantine_worker() -> None:
+    def _join_drop_threads(self, timeout_s: float = 1.2) -> None:
+        with self._lock:
+            pending = list(self._drop_threads)
+        deadline = time.perf_counter() + timeout_s
+        for th in pending:
+            rem = deadline - time.perf_counter()
+            if rem <= 0:
+                break
+            if th.is_alive():
+                th.join(timeout=min(0.4, rem))
+
+    def _scan_bytes_yara_dedup(self, data: bytes, file_path: str) -> None:
+        if not data or self.yara_engine.rule_count <= 0:
+            return
+        sha = hashlib.sha256(data).hexdigest().lower()
+        with self._lock:
+            if sha in self._yara_scanned_hashes or len(self._yara_scanned_hashes) >= 128:
+                return
+            self._yara_scanned_hashes.add(sha)
+        matches = self.yara_engine.scan_bytes(data, target=file_path, source_type="file")
+        if matches:
+            self._record_yara_matches(matches)
+
+    def _on_dropped_file(self, file_path: str) -> None:
+        """Handle dropped executables/scripts in one shared-read pass: Quarantine + content-SHA256 YARA scan."""
+        if not file_path:
+            return
+        qm = self._quarantine
+
+        def _drop_worker() -> None:
             try:
-                rec = qm.capture_file(file_path, elapsed_ms=self.event_bus.elapsed_ms())
-                if rec is not None:
-                    self.event_bus.emit(
-                        EventCategory.FILE,
-                        Severity.MEDIUM,
-                        "FILE_QUARANTINED",
-                        f"Quarantined dropped file: {rec['quarantine_name']} ({rec['size_bytes']} bytes)",
-                        target=rec["original_path"],
-                        details=rec,
+                raw_bytes = b""
+                if qm is not None:
+                    rec, raw_bytes = qm.capture_file_with_bytes(
+                        file_path,
+                        elapsed_ms=self.event_bus.elapsed_ms(),
                     )
+                    if rec is not None and not self._stopping:
+                        self.event_bus.emit(
+                            EventCategory.FILE,
+                            Severity.MEDIUM,
+                            "FILE_QUARANTINED",
+                            f"Quarantined dropped file: {rec['quarantine_name']} ({rec['size_bytes']} bytes)",
+                            target=rec["original_path"],
+                            details=rec,
+                        )
+                if raw_bytes:
+                    self._scan_bytes_yara_dedup(raw_bytes, file_path)
+                else:
+                    self._scan_dropped_file_yara(file_path, sync=True)
             except Exception:
                 pass
 
-        threading.Thread(target=_quarantine_worker, name="VoidBox-Quarantine", daemon=True).start()
+        th = threading.Thread(target=_drop_worker, name="VoidBox-DropWorker", daemon=True)
+        self._register_drop_thread(th)
+        th.start()
 
-    def _scan_dropped_file_yara(self, file_path: str) -> None:
+    def _scan_dropped_file_yara(self, file_path: str, sync: bool = False) -> None:
         if self.yara_engine.rule_count <= 0 or not file_path:
             return
-        norm = file_path.lower()
-        with self._lock:
-            if norm in self._yara_scanned_files or len(self._yara_scanned_files) >= 64:
-                return
-            self._yara_scanned_files.add(norm)
 
         def _worker() -> None:
             try:
-                matches = self.yara_engine.scan_file(file_path)
-                if matches:
-                    self._record_yara_matches(matches)
+                p = Path(file_path)
+                data: Optional[bytes] = None
+                for delay in (0.0, 0.04, 0.1, 0.2):
+                    if delay > 0.0:
+                        time.sleep(delay)
+                    try:
+                        from voidbox.core.win32_native import read_shared_file_bytes
+
+                        data = read_shared_file_bytes(str(p), max_bytes=8 * 1024 * 1024)
+                    except Exception:
+                        data = None
+                    if data is None and p.is_file():
+                        try:
+                            with p.open("rb") as fh:
+                                data = fh.read(8 * 1024 * 1024)
+                        except Exception:
+                            data = None
+                    if data:
+                        break
+                if data:
+                    self._scan_bytes_yara_dedup(data, str(p))
             except Exception:
                 pass
 
-        threading.Thread(target=_worker, name="VoidBox-YaraScan", daemon=True).start()
+        if sync:
+            _worker()
+        else:
+            th = threading.Thread(target=_worker, name="VoidBox-YaraScan", daemon=True)
+            self._register_drop_thread(th)
+            th.start()
 
     def _on_protection_event(self, event: Any) -> None:
         """Enforce SandboxShare flood protection and opt-in Auto-Kill rules."""
@@ -1061,8 +1138,6 @@ class AnalysisController:
             file_mon.set_internal_write_suppressed(True)
         try:
             written = export_session_reports(summary, roots)
-            if file_mon is not None and file_mon.is_running:
-                time.sleep(0.06)
         finally:
             if file_mon is not None:
                 file_mon.set_internal_write_suppressed(False)
@@ -1138,6 +1213,7 @@ class AnalysisController:
         final_dns = self._network_mon.get_dns_queries() if self._network_mon else []
 
         self._stop_monitors()
+        self._join_drop_threads(timeout_s=1.2)
         self.event_bus.unsubscribe(self._on_protection_event)
         self.event_bus.unsubscribe(self.heuristics.evaluate_event)
 

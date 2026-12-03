@@ -493,6 +493,7 @@ def poll_virustotal_analysis(
     max_wait_s: float = 120.0,
     poll_interval_s: float = 3.0,
     on_progress: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
     """Poll VirusTotal analysis status until completed or timeout."""
     url = f"https://www.virustotal.com/api/v3/analyses/{analysis_id.strip()}"
@@ -541,12 +542,20 @@ def poll_virustotal_analysis(
             if exc.code == 429:
                 if on_progress is not None:
                     on_progress("VT rate limit (4/min) -- waiting...")
-                time.sleep(16.0)
+                if cancel_event is not None:
+                    if cancel_event.wait(16.0):
+                        return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "detections": [], "all_engines": [], "metadata": {}, "message": "Cancelled"}
+                else:
+                    time.sleep(16.0)
                 continue
             return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "detections": [], "all_engines": [], "metadata": {}, "message": f"Poll HTTP {exc.code}"}
         except Exception as exc:
             return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "detections": [], "all_engines": [], "metadata": {}, "message": str(exc)[:50]}
-        time.sleep(poll_interval_s)
+        if cancel_event is not None:
+            if cancel_event.wait(poll_interval_s):
+                return {"status": "error", "malicious": 0, "suspicious": 0, "total": 0, "detections": [], "all_engines": [], "metadata": {}, "message": "Cancelled"}
+        else:
+            time.sleep(poll_interval_s)
     return {"status": "timeout", "malicious": 0, "suspicious": 0, "total": 0, "detections": [], "all_engines": [], "metadata": {}, "message": "Still scanning on VT"}
 
 
@@ -637,7 +646,10 @@ def _flash_taskbar_orange(widget: QWidget) -> None:
             0,
             0,
         )
-        ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FlashWindowEx.argtypes = [ctypes.POINTER(FLASHWINFO)]
+        user32.FlashWindowEx.restype = wintypes.BOOL
+        user32.FlashWindowEx(ctypes.byref(info))
     except Exception:
         pass
 
@@ -833,7 +845,8 @@ class VirusTotalMiniWindow(QWidget):
     """Compact VirusTotal check window with Drag&Drop, caching, Re-scan, metadata, and theme sync."""
 
     _result_ready = pyqtSignal(dict)
-    _progress_update = pyqtSignal(str, str, str, int)
+    _progress_update = pyqtSignal(int, str, str, str, int)
+    _sha_ready = pyqtSignal(int, str)
 
     def __init__(self, file_path: Path, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -999,7 +1012,9 @@ class VirusTotalMiniWindow(QWidget):
 
         self._result_ready.connect(self._apply_lookup_result)
         self._progress_update.connect(self._apply_progress)
+        self._sha_ready.connect(self._apply_sha_ready)
         self._closed = False
+        self._cancel_event = threading.Event()
         self._scan_started_at = time.monotonic()
         self._base_status_text = "Computing SHA-256..."
         self._elapsed_timer = QTimer(self)
@@ -1043,7 +1058,18 @@ class VirusTotalMiniWindow(QWidget):
         secs = max(0, int(time.monotonic() - self._scan_started_at))
         self.status_label.setText(f"{self._base_status_text} ({secs}s)")
 
-    def _apply_progress(self, title_suffix: str, ring_text: str, status_text: str, upload_pct: int) -> None:
+    def _apply_sha_ready(self, token: int, sha: str) -> None:
+        if token != self._scan_token or not sha:
+            return
+        self._sha256 = sha
+        self._urls = build_lookup_urls(sha)
+        self.btn_open_vt.setEnabled(True)
+        self.btn_mb.setEnabled(True)
+        self.btn_ha.setEnabled(True)
+
+    def _apply_progress(self, token: int, title_suffix: str, ring_text: str, status_text: str, upload_pct: int) -> None:
+        if token != self._scan_token:
+            return
         self.setWindowTitle(f"{self._filename} - {title_suffix}")
         if upload_pct > 0:
             self.ring.set_result("upload", label=ring_text, upload_pct=upload_pct)
@@ -1071,17 +1097,26 @@ class VirusTotalMiniWindow(QWidget):
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         self._closed = True
+        self._cancel_event.set()
         try:
             self._elapsed_timer.stop()
         except Exception:
             pass
         super().closeEvent(event)
 
-    def _safe_emit_progress(self, title: str, ring_label: str, status_msg: str, pct: int) -> None:
+    def _safe_emit_sha(self, token: int, sha: str) -> None:
         if self._closed:
             return
         try:
-            self._progress_update.emit(title, ring_label, status_msg, pct)
+            self._sha_ready.emit(token, sha)
+        except RuntimeError:
+            self._closed = True
+
+    def _safe_emit_progress(self, token: int, title: str, ring_label: str, status_msg: str, pct: int) -> None:
+        if self._closed:
+            return
+        try:
+            self._progress_update.emit(token, title, ring_label, status_msg, pct)
         except RuntimeError:
             self._closed = True
 
@@ -1096,6 +1131,9 @@ class VirusTotalMiniWindow(QWidget):
     def _start_lookup(self, force_rescan: bool = False) -> None:
         self._scan_token += 1
         token = self._scan_token
+        self._cancel_event.set()
+        cancel_ev = threading.Event()
+        self._cancel_event = cancel_ev
 
         self.results_table.setVisible(False)
         self.results_table.setRowCount(0)
@@ -1112,14 +1150,14 @@ class VirusTotalMiniWindow(QWidget):
         file_path = self._file_path
 
         def _worker() -> None:
-            if self._closed:
+            if self._closed or cancel_ev.is_set():
                 return
             try:
                 sha = compute_file_sha256(file_path)
             except Exception as exc:
                 self._safe_emit_result({"token": token, "status": "error", "sha256": "", "detections": [], "all_engines": [], "metadata": {}, "message": f"Read error: {exc}"})
                 return
-            self._sha256 = sha
+            self._safe_emit_sha(token, sha)
 
             if not force_rescan:
                 cached = load_cached_vt_result(sha)
@@ -1147,36 +1185,36 @@ class VirusTotalMiniWindow(QWidget):
                 return
 
             if force_rescan:
-                self._safe_emit_progress("VirusTotal Re-scan...", "SCAN", "Requesting fresh VirusTotal re-scan...", 0)
+                self._safe_emit_progress(token, "VirusTotal Re-scan...", "SCAN", "Requesting fresh VirusTotal re-scan...", 0)
                 rs = request_virustotal_rescan(sha, api_key)
-                if self._closed:
+                if self._closed or cancel_ev.is_set():
                     return
                 if rs.get("status") == "queued" and rs.get("analysis_id"):
                     res = poll_virustotal_analysis(
                         str(rs["analysis_id"]),
                         api_key,
                         sha256=sha,
-                        on_progress=lambda msg: self._safe_emit_progress("VirusTotal Scanning...", "SCAN", msg, 0),
+                        on_progress=lambda msg: self._safe_emit_progress(token, "VirusTotal Scanning...", "SCAN", msg, 0),
+                        cancel_event=cancel_ev,
                     )
                 elif rs.get("status") == "not_found":
-                    res = self._upload_and_poll(file_path, sha, api_key)
+                    res = self._upload_and_poll(token, file_path, sha, api_key, cancel_ev)
                 else:
                     res = rs
             else:
-                self._safe_emit_progress("VirusTotal Check...", "CHK", "Checking hash on VirusTotal...", 0)
+                self._safe_emit_progress(token, "VirusTotal Check...", "CHK", "Checking hash on VirusTotal...", 0)
                 res = fetch_virustotal_summary(sha, api_key)
-                if self._closed:
+                if self._closed or cancel_ev.is_set():
                     return
                 if res.get("status") == "rate_limited":
-                    self._safe_emit_progress("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying...", 0)
-                    time.sleep(16.0)
-                    if self._closed:
+                    self._safe_emit_progress(token, "VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying...", 0)
+                    if cancel_ev.wait(16.0) or self._closed:
                         return
                     res = fetch_virustotal_summary(sha, api_key)
                 if res.get("status") == "not_found":
-                    res = self._upload_and_poll(file_path, sha, api_key)
+                    res = self._upload_and_poll(token, file_path, sha, api_key, cancel_ev)
 
-            if self._closed:
+            if self._closed or cancel_ev.is_set():
                 return
             res["sha256"] = sha
             res["token"] = token
@@ -1187,23 +1225,29 @@ class VirusTotalMiniWindow(QWidget):
 
         threading.Thread(target=_worker, name="VoidBox-VTCheck", daemon=True).start()
 
-    def _upload_and_poll(self, file_path: Path, sha: str, api_key: str) -> dict[str, Any]:
-        if self._closed:
+    def _upload_and_poll(
+        self,
+        token: int,
+        file_path: Path,
+        sha: str,
+        api_key: str,
+        cancel_ev: threading.Event,
+    ) -> dict[str, Any]:
+        if self._closed or cancel_ev.is_set():
             return {"status": "error", "message": "Closed"}
-        self._safe_emit_progress("VirusTotal Uploading...", "0%", "Uploading file to VirusTotal...", 1)
+        self._safe_emit_progress(token, "VirusTotal Uploading...", "0%", "Uploading file to VirusTotal...", 1)
         up = upload_file_to_virustotal(
             file_path,
             api_key,
             on_progress=lambda pct: self._safe_emit_progress(
-                f"VirusTotal Uploading {pct}%", f"{pct}%", f"Uploading file to VirusTotal ({pct}%)...", pct
+                token, f"VirusTotal Uploading {pct}%", f"{pct}%", f"Uploading file to VirusTotal ({pct}%)...", pct
             ),
         )
-        if self._closed:
+        if self._closed or cancel_ev.is_set():
             return {"status": "error", "message": "Closed"}
         if up.get("status") == "rate_limited":
-            self._safe_emit_progress("VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying upload...", 0)
-            time.sleep(16.0)
-            if self._closed:
+            self._safe_emit_progress(token, "VirusTotal Wait...", "WAIT", "VT rate limit (4/min) -- retrying upload...", 0)
+            if cancel_ev.wait(16.0) or self._closed:
                 return {"status": "error", "message": "Closed"}
             up = upload_file_to_virustotal(file_path, api_key)
         if up.get("status") == "queued" and up.get("analysis_id"):
@@ -1211,7 +1255,8 @@ class VirusTotalMiniWindow(QWidget):
                 str(up["analysis_id"]),
                 api_key,
                 sha256=sha,
-                on_progress=lambda msg: self._safe_emit_progress("VirusTotal Scanning...", "SCAN", msg, 0),
+                on_progress=lambda msg: self._safe_emit_progress(token, "VirusTotal Scanning...", "SCAN", msg, 0),
+                cancel_event=cancel_ev,
             )
         return up
 

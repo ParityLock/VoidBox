@@ -1,7 +1,9 @@
 @echo off
+chcp 65001 >nul
 setlocal
 set "ROOT=%~dp0"
-if "%ROOT:~-1%"=="\" set "ROOT_NO_SLASH=%ROOT:~0,-1%"
+set "ROOT_NO_SLASH=%ROOT%"
+if "%ROOT_NO_SLASH:~-1%"=="\" set "ROOT_NO_SLASH=%ROOT_NO_SLASH:~0,-1%"
 set "SHARE_DIR=C:\SandboxShare"
 
 if not exist "%SystemRoot%\System32\WindowsSandbox.exe" (
@@ -21,30 +23,13 @@ if not exist "%SHARE_DIR%\Reports" mkdir "%SHARE_DIR%\Reports"
 rem Case 1: Release bundle (VoidBox.exe sits directly next to this .bat - zero Python needed on host)
 if exist "%ROOT%VoidBox.exe" (
     echo [VoidBox] Standalone Release detected. Generating Sandbox_Runner.wsb...
-    (
-        echo ^<Configuration^>
-        echo   ^<VGpu^>Disable^</VGpu^>
-        echo   ^<Networking^>Enable^</Networking^>
-        echo   ^<ClipboardRedirection^>Enable^</ClipboardRedirection^>
-        echo   ^<AudioInput^>Disable^</AudioInput^>
-        echo   ^<ProtectedClient^>Enable^</ProtectedClient^>
-        echo   ^<MappedFolders^>
-        echo     ^<MappedFolder^>
-        echo       ^<HostFolder^>%SHARE_DIR%^</HostFolder^>
-        echo       ^<SandboxFolder^>C:\Users\WDAGUtilityAccount\Desktop\SandboxShare^</SandboxFolder^>
-        echo       ^<ReadOnly^>false^</ReadOnly^>
-        echo     ^</MappedFolder^>
-        echo     ^<MappedFolder^>
-        echo       ^<HostFolder^>%ROOT_NO_SLASH%^</HostFolder^>
-        echo       ^<SandboxFolder^>C:\Users\WDAGUtilityAccount\Desktop\VoidBox^</SandboxFolder^>
-        echo       ^<ReadOnly^>true^</ReadOnly^>
-        echo     ^</MappedFolder^>
-        echo   ^</MappedFolders^>
-        echo   ^<LogonCommand^>
-        echo     ^<Command^>C:\Users\WDAGUtilityAccount\Desktop\VoidBox\run_in_sandbox.bat^</Command^>
-        echo   ^</LogonCommand^>
-        echo ^</Configuration^>
-    ) > "%ROOT%Sandbox_Runner.wsb"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$share = [System.Security.SecurityElement]::Escape($env:SHARE_DIR); $root = [System.Security.SecurityElement]::Escape($env:ROOT_NO_SLASH); $out = Join-Path $env:ROOT 'Sandbox_Runner.wsb'; $xml = \"<Configuration>`r`n  <VGpu>Disable</VGpu>`r`n  <Networking>Enable</Networking>`r`n  <ClipboardRedirection>Enable</ClipboardRedirection>`r`n  <AudioInput>Disable</AudioInput>`r`n  <ProtectedClient>Enable</ProtectedClient>`r`n  <MappedFolders>`r`n    <MappedFolder>`r`n      <HostFolder>$share</HostFolder>`r`n      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\SandboxShare</SandboxFolder>`r`n      <ReadOnly>false</ReadOnly>`r`n    </MappedFolder>`r`n    <MappedFolder>`r`n      <HostFolder>$root</HostFolder>`r`n      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\VoidBox</SandboxFolder>`r`n      <ReadOnly>true</ReadOnly>`r`n    </MappedFolder>`r`n  </MappedFolders>`r`n  <LogonCommand>`r`n    <Command>C:\Users\WDAGUtilityAccount\Desktop\VoidBox\run_in_sandbox.bat</Command>`r`n  </LogonCommand>`r`n</Configuration>`r`n\"; [System.IO.File]::WriteAllText($out, $xml, (New-Object System.Text.UTF8Encoding($false)))"
+    if errorlevel 1 (
+        echo [ERROR] Failed to generate Sandbox_Runner.wsb.
+        pause
+        exit /b 1
+    )
     goto :launch
 )
 

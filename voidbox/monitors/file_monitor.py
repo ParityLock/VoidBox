@@ -30,6 +30,7 @@ from voidbox.core.win32_native import (
     cancel_io_ex,
     close_handle,
     create_event,
+    find_locking_pids_rstrtmgr,
     kernel32,
     open_directory_handle_for_watch,
     reset_event,
@@ -230,6 +231,7 @@ class FileMonitor(BaseMonitor):
 
         self._suppress_lock = threading.Lock()
         self._internal_write_suppressed: bool = False
+        self._suppress_until_mono: float = 0.0
 
         self._burst_lock = threading.Lock()
         self._write_window: deque[tuple[float, str]] = deque()
@@ -255,13 +257,22 @@ class FileMonitor(BaseMonitor):
         valid.sort(key=lambda p: (len(Path(p).parts), _norm_path(p)))
         return valid
 
-    def set_internal_write_suppressed(self, suppressed: bool) -> None:
+    def set_internal_write_suppressed(self, suppressed: bool, grace_seconds: float = 1.5) -> None:
         with self._suppress_lock:
             self._internal_write_suppressed = bool(suppressed)
+            if suppressed:
+                self._suppress_until_mono = time.monotonic() + max(5.0, grace_seconds)
+            else:
+                # Keep a 1.5s monotonic grace window so queued ReadDirectoryChangesW buffers
+                # from VoidBox's own Save Report writes never trigger a false tamper Kill-Switch.
+                self._suppress_until_mono = max(self._suppress_until_mono, time.monotonic() + grace_seconds)
 
     def _is_internal_write_suppressed(self) -> bool:
         with self._suppress_lock:
-            return self._internal_write_suppressed
+            return self._internal_write_suppressed or (time.monotonic() < self._suppress_until_mono)
+
+    def reload_allowlist(self) -> None:
+        self._allowlist = load_baseline_allowlist()
 
     def _on_stop_signal(self) -> None:
         with self._watch_lock:
@@ -536,6 +547,13 @@ class FileMonitor(BaseMonitor):
             and _is_under_any(full_path, self._hotspot_dirs)
         )
 
+        attr_pid: Optional[int] = None
+        attr_proc: str = ""
+        if dropped_exec and os.name == "nt":
+            holders = find_locking_pids_rstrtmgr(full_path)
+            if holders:
+                attr_pid, attr_proc = holders[0]
+
         severity = Severity.HIGH if dropped_exec else Severity.INFO
         details: dict[str, object] = {
             "file_action": action_name,
@@ -544,6 +562,8 @@ class FileMonitor(BaseMonitor):
         }
         if dropped_exec:
             details["dropped_exec"] = True
+            if attr_pid is not None:
+                details["attributed_by"] = "RestartManager"
 
         summary_prefix = "Executable/script dropped" if dropped_exec else f"File {action_name.lower()}"
         self.event_bus.emit(
@@ -551,6 +571,8 @@ class FileMonitor(BaseMonitor):
             severity,
             f"FILE_{action_name}",
             f"{summary_prefix}: {full_path}",
+            pid=attr_pid,
+            process_name=attr_proc,
             target=full_path,
             details=details,
         )

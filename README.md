@@ -65,7 +65,7 @@ It arms all Win32 monitors and Windows Firewall blocks *before* target execution
 | Subsystem | Underlying Mechanism & Capabilities |
 | :--- | :--- |
 | **Pre-Armed Process Launch (`t = 0 ms`)** | Captures Before-Snapshot, arms monitors and firewall rules, launches the target via `CreateProcessW(CREATE_SUSPENDED)`, assigns it to a Job Object (`JOB_OBJECT_MSG_NEW_PROCESS` / `EXIT_PROCESS` over IOCP), and only then calls `ResumeThread`. |
-| **Filesystem & Registry Watchdogs** | Overlapped `ReadDirectoryChangesW` across `%TEMP%`, `%APPDATA%`, Startup, Desktop, and target folders (with external `rules/allowlist.json` baseline filtering), plus async `RegNotifyChangeKeyValue` on `Run`, `RunOnce`, `Winlogon`, `IFEO`, and System Policies. |
+| **Filesystem & Registry Watchdogs** | Overlapped `ReadDirectoryChangesW` across `%TEMP%`, `%APPDATA%`, Startup, Desktop, and target folders (with external `rules/allowlist.json` baseline filtering and Win32 `rstrtmgr.dll` dropped-executable PID attribution), plus async `RegNotifyChangeKeyValue` on `Run`, `RunOnce`, `Winlogon`, `IFEO`, and System Policies. |
 | **Network, DNS, Firewall & PCAP-Lite** | Polls TCP/UDP tables, diffs `DnsGetCacheDataTable`, supports outbound per-executable blocking and strict sandbox lockdown via `netsh advfirewall`, enforces live IP blacklisting + active socket termination (`iphlpapi.SetTcpEntry`), and captures IPv4 TLS ClientHello SNI / HTTP `Host:` headers into Wireshark-compatible `capture_lite.pcap` (`LINKTYPE_RAW`) via elevated `SIO_RCVALL` raw sockets. |
 | **Clipboard Clipper & ClickFix Watchdog** | Monitors `GetClipboardSequenceNumber` and attributes writes via `GetClipboardOwner` / `GetWindowThreadProcessId` to detect cryptocurrency wallet address swaps (BTC/ETH/TRX/XMR/LTC) and clipboard-staged ClickFix PowerShell/LOLBin payloads. |
 | **Memory Scanner & YARA Engine** | Pure-`ctypes` `VirtualQueryEx` / `ReadProcessMemory` IOC extractor plus a built-in pure-Python YARA-compatible engine (auto-accelerated by `yara-python` when installed) scanning targets, dropped staging executables, and extracted memory buffers against [`rules/yara/voidbox_builtin.yar`](rules/yara/voidbox_builtin.yar) and `%LOCALAPPDATA%\VoidBox\rules\yara\`. |
@@ -73,8 +73,8 @@ It arms all Win32 monitors and Windows Firewall blocks *before* target execution
 | **Self-Protect Kill-Switch** | Detects `DisableTaskMgr` / `DisableRegistryTools` / `DisableCMD` tampering, killer commands (`taskkill`), and protected file modifications; suspends via `NtSuspendProcess`, dumps memory, calls `TerminateJobObject`, and remediates HKCU policies. |
 | **Interactive Behavior Graph (`v1.4`)** | Built-in PyQt5 `QGraphicsView` **Behavior Map** tab (with real-time incremental updates and `Reset Zoom`) plus a self-contained, zero-CDN offline **`behavior_graph.html`** report mapping `Target -> Processes -> Files / Registry / Network & TLS SNI / FakeNet / DNS / Clipboard -> YARA / Kill-Switch`. |
 | **Dropped Files Quarantine & Deep PE (`v1.5`)** | Automatically captures dropped executables/scripts as `<name><ext>.quarantine` + `manifest.json` + password-protected `quarantine_infected.zip` (password: `infected`) and runs a pure-Python PE static inspector (sections, Shannon entropy, RWX sections, packer markers, categorized imports). |
-| **Persistence, FakeNet & Protection Rules (`v1.5`)** | Monitors `System32\Tasks` XML jobs (`T1053.005`) and WMI Event `5861` (`T1546.003`); includes opt-in **Simulated Fake Internet (INetSim-Lite)** decoy proxy with live **`[FAKE NET: FOOLED N]`** feedback, static **Zip-Bomb Pre-Launch Guard**, `SandboxShare` flood guard, and opt-in **Auto-Kill** rules under `Settings -> Protection Rules`. |
-| **Detections Tab, Replay & Rules Editor (`v1.5`)** | Dedicated **`Detections`** tab (YARA matches, TLS SNI / FakeNet intercepts, quarantined files with one-click VT scan), **`File -> Open Previous Report...`** (`report.json` replay), in-app **`Tools -> Rules & Allowlist Editor...`** with live reload, and read-only GitHub Release **Update Checker** (`Settings -> Check for Updates...`). |
+| **Persistence, FakeNet & Protection Rules (`v1.5`)** | Monitors `System32\Tasks` XML jobs (`T1053.005`) and real-time native `wevtapi.dll` Event Log subscriptions (`EvtSubscribe` for WMI `5861` / PowerShell `4104` / Sysmon / Defender); includes opt-in **Simulated Fake Internet (INetSim-Lite)** decoy proxy, **Sandbox Anti-Fingerprint Cloak (VM Only)**, static **Zip-Bomb Pre-Launch Guard**, `SandboxShare` flood guard, and opt-in **Auto-Kill** rules under `Settings -> Protection Rules`. |
+| **Detections Tab, Replay & Rules Editor (`v1.5`)** | Dedicated **`Detections`** tab (YARA matches, TLS SNI / FakeNet intercepts, quarantined files with one-click VT scan), **`File -> Open Previous Report...`** (`report.json` replay), in-app **`Tools -> Rules & Allowlist Editor...`** with live reload, **High-DPI auto-fit** tables & Behavior Map (`100%` / `125%` / `150%` scaling), and a read-only GitHub Release **Update Checker** with embedded `CHANGELOG.md` viewer (`Settings -> Check for Updates...`). |
 | **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports **`Analysis_Report.md`**, `report.json`, and `behavior_graph.html` with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
 | **Explorer Context Menu & VT Mini-Widget** | Interactive checkbox installer (`install_vt_context_menu.bat` / `--setup-context-menu`) managing 3 file-only right-click actions (`Check in VirusTotal`, `Send to VoidBox Samples`, `Open VirusTotal Upload Page`) for up to 15 files at once. Includes synced **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes under `Settings -> Themes`. |
 
@@ -101,7 +101,7 @@ VoidBox is a **user-mode (Ring 3) triage utility**, not a kernel EDR or bare-met
 - **Filesystem PID attribution:** `ReadDirectoryChangesW` does not provide originating PIDs on Windows. Always run untrusted samples inside a clean **Windows Sandbox** (`[SANDBOX]` badge) rather than a busy `[HOST]` OS; tune host/OS noise in [`rules/allowlist.json`](rules/allowlist.json).
 - **Raw socket capture scope:** `SIO_RCVALL` requires elevation and captures IPv4 TCP traffic only (no IPv6 / QUIC / encrypted TLS payload decryption -- only plaintext ClientHello SNI and cleartext HTTP `Host:` headers).
 - **Windows Sandbox fingerprinting:** Windows Sandbox defaults to username `WDAGUtilityAccount` and virtualized graphics. `run_in_sandbox.bat` seeds realistic decoy documents inside Sandbox to deter naive empty-desktop checks, but advanced anti-VM samples may still detect the hypervisor.
-- **ETW Kernel providers:** Current telemetry uses Job Object IOCP (which catches short-lived child processes reliably) plus `wevtutil` tailing for PowerShell 4104 / Sysmon / Defender rather than a custom kernel ETW consumer.
+- **ETW Kernel providers:** Current telemetry uses Job Object IOCP (which catches short-lived child processes reliably) plus real-time native Win32 `wevtapi.dll` (`EvtSubscribe`) subscriptions for PowerShell 4104 / Sysmon / Defender / WMI 5861 rather than a custom kernel ETW consumer.
 
 ## Quick Start
 
@@ -198,11 +198,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.5.0-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.5.1-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.5.0-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.5.1-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests

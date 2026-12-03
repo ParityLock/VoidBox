@@ -18,6 +18,9 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+import psutil
+
+from voidbox.core.allowlist import load_baseline_allowlist
 from voidbox.core.event_bus import EventBus
 from voidbox.core.models import EventCategory, Severity
 from voidbox.monitors.base import BaseMonitor
@@ -217,9 +220,10 @@ def _detect_primary_ipv4() -> str:
     except Exception:
         pass
     try:
-        ip = socket.gethostbyname(socket.gethostname())
-        if ip and not ip.startswith("127."):
-            return ip
+        for addrs in psutil.net_if_addrs().values():
+            for snic in addrs:
+                if snic.family == socket.AF_INET and snic.address and not snic.address.startswith(("127.", "169.254.")):
+                    return snic.address
     except Exception:
         pass
     return ""
@@ -237,7 +241,12 @@ class TlsSniPcapMonitor(BaseMonitor):
         self._seen_sni: set[tuple[str, str, int]] = set()
         self._seen_http: set[tuple[str, str, int]] = set()
         self._captured_sni: list[dict[str, Any]] = []
+        self._allowlist = load_baseline_allowlist()
         self._active: bool = False
+
+    def reload_allowlist(self) -> None:
+        with self._lock:
+            self._allowlist = load_baseline_allowlist()
 
     @property
     def is_active(self) -> bool:
@@ -333,6 +342,8 @@ class TlsSniPcapMonitor(BaseMonitor):
                 if payload:
                     sni = parse_tls_client_hello_sni(payload)
                     if sni:
+                        if self._allowlist.is_ignored_domain(sni):
+                            continue
                         interesting = True
                         key = (sni, dst_ip, dst_port)
                         if key not in self._seen_sni:
@@ -364,6 +375,8 @@ class TlsSniPcapMonitor(BaseMonitor):
                         http_info = parse_http_host_header(payload)
                         if http_info is not None:
                             host, req_path = http_info
+                            if self._allowlist.is_ignored_domain(host):
+                                continue
                             interesting = True
                             hkey = (host, dst_ip, dst_port)
                             if hkey not in self._seen_http:

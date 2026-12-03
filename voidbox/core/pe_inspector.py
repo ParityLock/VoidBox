@@ -106,16 +106,23 @@ def _read_cstring(buf: bytes, offset: int, limit: int = 128) -> str:
     return buf[offset:end].decode("ascii", errors="ignore").strip()
 
 
-def inspect_pe_deep(file_path: str | Path, max_bytes: int = 16 * 1024 * 1024) -> Optional[dict[str, Any]]:
+def inspect_pe_deep(
+    file_path: str | Path,
+    max_bytes: int = 16 * 1024 * 1024,
+    raw_data: Optional[bytes] = None,
+) -> Optional[dict[str, Any]]:
     """Parse PE headers, section entropies, suspicious imports, and packer hints."""
-    p = Path(file_path)
-    if not p.is_file():
-        return None
-    try:
-        with p.open("rb") as fh:
-            data = fh.read(max_bytes)
-    except Exception:
-        return None
+    if raw_data is not None:
+        data = raw_data[:max_bytes]
+    else:
+        p = Path(file_path)
+        if not p.is_file():
+            return None
+        try:
+            with p.open("rb") as fh:
+                data = fh.read(max_bytes)
+        except Exception:
+            return None
 
     if len(data) < 0x100 or data[:2] != b"MZ":
         return None

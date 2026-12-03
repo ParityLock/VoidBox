@@ -8,14 +8,15 @@ import re
 import threading
 from typing import Any, Optional
 
-from PyQt5.QtCore import Qt, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFontMetrics, QIcon, QKeySequence
+from PyQt5.QtCore import QEvent, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QCloseEvent, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QActionGroup,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -180,6 +181,8 @@ class VoidBoxMainWindow(QMainWindow):
     """Primary dark cybersecurity GUI for controlling VoidBox and viewing live telemetry."""
 
     _update_check_done = pyqtSignal(dict, bool)
+    _stop_done = pyqtSignal(object, str)
+    _dump_done = pyqtSignal(list, str)
 
     def __init__(self, controller: Any, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -231,6 +234,10 @@ class VoidBoxMainWindow(QMainWindow):
         self._poll_timer.start()
 
         self._update_check_done.connect(self._on_update_check_done)
+        self._stop_done.connect(self._on_stop_finished)
+        self._dump_done.connect(self._on_dump_finished)
+        self._stop_in_progress: bool = False
+        self._dump_in_progress: bool = False
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and self._load_ui_bool("check_updates_on_startup", True):
             QTimer.singleShot(1500, lambda: self._start_update_check(manual=False))
 
@@ -672,6 +679,16 @@ class VoidBoxMainWindow(QMainWindow):
             lambda checked: self._save_ui_bool("fake_net_enabled", checked)
         )
 
+        self.act_sandbox_cloak = prot_menu.addAction("Sandbox Anti-Fingerprint Cloak (VM Only)")
+        self.act_sandbox_cloak.setCheckable(True)
+        self.act_sandbox_cloak.setChecked(self._load_ui_bool("sandbox_cloak_enabled", True))
+        self.act_sandbox_cloak.setStatusTip(
+            "Inside Windows Sandbox only, spoof default WDAGUtilityAccount env vars for target processes to deter naive anti-VM exits"
+        )
+        self.act_sandbox_cloak.toggled.connect(
+            lambda checked: self._save_ui_bool("sandbox_cloak_enabled", checked)
+        )
+
         settings_menu.addSeparator()
         act_ctx = settings_menu.addAction("Explorer Context Menu...")
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
@@ -749,17 +766,43 @@ class VoidBoxMainWindow(QMainWindow):
                     winsound.MessageBeep(winsound.MB_ICONASTERISK)
                 except Exception:
                     pass
-            box = QMessageBox(self)
-            box.setWindowTitle("VoidBox Update Available")
-            box.setIcon(QMessageBox.Information)
-            box.setText(f"VoidBox {latest} is available (current: v{current.lstrip('v')}).")
-            notes = str(res.get("notes") or "").strip()
-            if notes:
-                box.setInformativeText(notes[:420])
-            open_btn = box.addButton("Open Release Page", QMessageBox.AcceptRole)
-            box.addButton("Later", QMessageBox.RejectRole)
-            box.exec_()
-            if box.clickedButton() is open_btn:
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"VoidBox Update Available - {latest}")
+            dlg.resize(580, 420)
+            dlg.setStyleSheet(get_active_qss())
+            d_lay = QVBoxLayout(dlg)
+            d_lay.setContentsMargins(14, 14, 14, 14)
+            d_lay.setSpacing(10)
+
+            hdr = QLabel(f"VoidBox {latest} is available (installed: v{current.lstrip('v')}).")
+            hdr_font = QFont("Segoe UI", 11, QFont.Bold)
+            hdr.setFont(hdr_font)
+            d_lay.addWidget(hdr)
+
+            sub = QLabel("What's new (from CHANGELOG.md):")
+            sub.setObjectName("MutedLabel")
+            d_lay.addWidget(sub)
+
+            changelog_box = QPlainTextEdit()
+            changelog_box.setReadOnly(True)
+            changelog_box.setFont(QFont("Consolas", 9))
+            changelog_txt = str(res.get("changelog") or res.get("notes") or "").strip()
+            changelog_box.setPlainText(
+                changelog_txt or f"Release {latest} is ready on GitHub Releases:\n{url}"
+            )
+            d_lay.addWidget(changelog_box, 1)
+
+            btn_row = QHBoxLayout()
+            btn_row.addStretch(1)
+            btn_later = self._make_button("Later", "Dismiss this update reminder")
+            btn_open = self._make_button("Open Release Page", f"Open {url} in your browser", "primary")
+            btn_later.clicked.connect(dlg.reject)
+            btn_open.clicked.connect(dlg.accept)
+            btn_row.addWidget(btn_later)
+            btn_row.addWidget(btn_open)
+            d_lay.addLayout(btn_row)
+
+            if dlg.exec_() == QDialog.Accepted:
                 QDesktopServices.openUrl(QUrl(url))
             return
 
@@ -1110,7 +1153,20 @@ class VoidBoxMainWindow(QMainWindow):
 
         yara_matches = list(raw.get("yara_matches") or [])
         tls_sni = list(raw.get("tls_sni_records") or [])
-        quarantined = list(raw.get("quarantined_files") or [])
+        qdir_candidate = p.parent / "quarantine"
+        quarantined: list[dict[str, Any]] = []
+        for raw_qf in (raw.get("quarantined_files") or []):
+            if not isinstance(raw_qf, dict):
+                continue
+            qf = dict(raw_qf)
+            orig_qp = str(qf.get("quarantine_path") or "")
+            q_name = str(qf.get("quarantine_name") or "")
+            if (not orig_qp or not Path(orig_qp).is_file()) and q_name:
+                local_cand = qdir_candidate / q_name
+                if local_cand.is_file():
+                    qf["quarantine_path"] = str(local_cand)
+            quarantined.append(qf)
+        blocked_ips = [str(x) for x in (raw.get("blocked_ips") or []) if x]
         memory_dumps = [
             MemoryDumpResult(
                 pid=int(m.get("pid", 0) or 0),
@@ -1151,7 +1207,6 @@ class VoidBoxMainWindow(QMainWindow):
         self._current_pcap_path = str(raw.get("pcap_path") or "")
         if not self._current_pcap_path and (p.parent / "capture_lite.pcap").is_file():
             self._current_pcap_path = str(p.parent / "capture_lite.pcap")
-        qdir_candidate = p.parent / "quarantine"
         self._current_quarantine_dir = str(qdir_candidate) if qdir_candidate.is_dir() else ""
         self._replayed_report_dir = str(p.parent)
 
@@ -1187,6 +1242,7 @@ class VoidBoxMainWindow(QMainWindow):
             memory_dumps=memory_dumps,
             system_diff=sys_diff,
             kill_switch=ks_rec,
+            blocked_ips=blocked_ips,
             yara_matches=yara_matches,
             tls_sni_records=tls_sni,
             pcap_path=self._current_pcap_path,
@@ -1760,7 +1816,33 @@ class VoidBoxMainWindow(QMainWindow):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(26)
+        fm = QFontMetrics(table.font())
+        row_h = max(26, fm.height() + 12)
+        table.verticalHeader().setDefaultSectionSize(row_h)
+        table.verticalHeader().setMinimumSectionSize(row_h)
+        hdr = table.horizontalHeader()
+        if hdr is not None:
+            hdr.setMinimumSectionSize(max(44, fm.averageCharWidth() * 6))
+            hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+    def _refresh_dpi_table_metrics(self) -> None:
+        """Recalculate row heights and minimum header widths cleanly on font/DPI changes."""
+        for tbl in self.findChildren(QTableWidget):
+            fm = QFontMetrics(tbl.font())
+            row_h = max(26, fm.height() + 12)
+            tbl.verticalHeader().setDefaultSectionSize(row_h)
+            tbl.verticalHeader().setMinimumSectionSize(row_h)
+            hdr = tbl.horizontalHeader()
+            if hdr is not None:
+                hdr.setMinimumSectionSize(max(44, fm.averageCharWidth() * 6))
+
+    def changeEvent(self, event: Any) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event is not None and event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            try:
+                self._refresh_dpi_table_metrics()
+            except Exception:
+                pass
 
     def _connect_signals(self) -> None:
         self.browse_file_btn.clicked.connect(self._on_browse_file)
@@ -1867,6 +1949,7 @@ class VoidBoxMainWindow(QMainWindow):
                 auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
                 quarantine_dropped_files=self.act_quarantine_dropped.isChecked(),
                 fake_net_enabled=self.act_fake_net.isChecked(),
+                sandbox_cloak_enabled=self.act_sandbox_cloak.isChecked(),
             )
 
         winr_cmd = self.winr_panel.get_command().strip()
@@ -1890,6 +1973,7 @@ class VoidBoxMainWindow(QMainWindow):
             auto_kill_on_malicious=self.act_autokill_malicious.isChecked(),
             quarantine_dropped_files=self.act_quarantine_dropped.isChecked(),
             fake_net_enabled=self.act_fake_net.isChecked(),
+            sandbox_cloak_enabled=self.act_sandbox_cloak.isChecked(),
         )
 
     def _clear_session_views(self) -> None:
@@ -2027,16 +2111,31 @@ class VoidBoxMainWindow(QMainWindow):
         self._on_poll_tick()
 
     def _on_stop_clicked(self) -> None:
-        self.btn_stop_export.setEnabled(False)
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        QApplication.processEvents()
-        try:
-            summary = self.controller.stop_session()
-        except Exception as exc:
-            QMessageBox.warning(self, "Stop Session Error", f"Error while stopping session:\n{exc}")
+        if self._stop_in_progress:
             return
-        finally:
-            QApplication.restoreOverrideCursor()
+        self._stop_in_progress = True
+        self.btn_stop_export.setEnabled(False)
+        self.btn_freeze.setEnabled(False)
+        self.btn_resume.setEnabled(False)
+        self.btn_force_kill.setEnabled(False)
+        self.statusBar().showMessage("Stopping session, capturing diff, and exporting reports...")
+
+        def _worker() -> None:
+            try:
+                summary = self.controller.stop_session()
+                self._stop_done.emit(summary, "")
+            except Exception as exc:
+                self._stop_done.emit(None, str(exc))
+
+        threading.Thread(target=_worker, name="VoidBox-StopSession", daemon=True).start()
+
+    def _on_stop_finished(self, summary: Any, error_msg: str) -> None:
+        self._stop_in_progress = False
+        self._last_running_state = None
+        if error_msg:
+            QMessageBox.warning(self, "Stop Session Error", f"Error while stopping session:\n{error_msg}")
+            self._on_poll_tick()
+            return
         self._on_poll_tick()
         exported = getattr(summary, "export_paths", None) or []
         if exported:
@@ -2189,10 +2288,26 @@ class VoidBoxMainWindow(QMainWindow):
             self.statusBar().showMessage(f"Copied remote IP to clipboard: {ip}")
 
     def _on_dump_memory_clicked(self) -> None:
-        try:
-            results = self.controller.dump_memory_now() or []
-        except Exception as exc:
-            QMessageBox.warning(self, "Memory Dump Error", f"Failed to dump memory:\n{exc}")
+        if self._dump_in_progress:
+            return
+        self._dump_in_progress = True
+        self.btn_dump_memory.setEnabled(False)
+        self.statusBar().showMessage("Scanning target process memory...")
+
+        def _worker() -> None:
+            try:
+                results = list(self.controller.dump_memory_now() or [])
+                self._dump_done.emit(results, "")
+            except Exception as exc:
+                self._dump_done.emit([], str(exc))
+
+        threading.Thread(target=_worker, name="VoidBox-MemDump", daemon=True).start()
+
+    def _on_dump_finished(self, results: list[Any], error_msg: str) -> None:
+        self._dump_in_progress = False
+        self.btn_dump_memory.setEnabled(True)
+        if error_msg:
+            QMessageBox.warning(self, "Memory Dump Error", f"Failed to dump memory:\n{error_msg}")
             return
         self._manual_dumps_cache = list(results)
         self._last_dumps_sig = None
@@ -3022,7 +3137,8 @@ class VoidBoxMainWindow(QMainWindow):
                 self.controller.stop_session()
             except Exception:
                 try:
-                    self.controller.clear_all_firewall_rules()
+                    if hasattr(self.controller, "firewall"):
+                        self.controller.firewall.cleanup_session_rules()
                 except Exception:
                     pass
 
