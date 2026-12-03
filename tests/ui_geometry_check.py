@@ -316,6 +316,8 @@ def _child(scale: str, shots_dir: Path) -> dict:
             fail(bar, "tab_elide_mode", f"elideMode={int(bar.elideMode())} (want ElideNone)", ctx, key)
         total = 0
         for i in range(bar.count()):
+            if hasattr(bar, "isTabVisible") and not bar.isTabVisible(i):
+                continue
             r = bar.tabRect(i)
             hint = bar.tabSizeHint(i)
             total += r.width()

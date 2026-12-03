@@ -33,6 +33,7 @@ from PyQt5.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QStatusBar,
     QTabWidget,
     QTableWidget,
@@ -225,6 +226,7 @@ class VoidBoxMainWindow(QMainWindow):
         self._vt_windows: list[Any] = []
         self._stop_in_progress: bool = False
         self._dump_in_progress: bool = False
+        self._net_cache: tuple[list[NetworkConnInfo], list[DnsQueryInfo], list[dict[str, Any]], list[dict[str, Any]]] = ([], [], [], [])
 
         self._build_ui()
         self._connect_signals()
@@ -292,28 +294,48 @@ class VoidBoxMainWindow(QMainWindow):
         combo.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
 
     @staticmethod
-    def _group_layout(group: QGroupBox, horizontal: bool = False) -> Any:
+    def _group_layout(group: QGroupBox, horizontal: bool = False, compact: bool = False) -> Any:
         layout = QHBoxLayout(group) if horizontal else QVBoxLayout(group)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        if compact:
+            layout.setContentsMargins(6, 4, 6, 4)
+            layout.setSpacing(4)
+        else:
+            layout.setContentsMargins(8, 6, 8, 6)
+            layout.setSpacing(6)
         return layout
+
+    @staticmethod
+    def _wrap_with_empty_state(widget: QWidget, empty_text: str) -> tuple[QStackedWidget, QLabel]:
+        stack = QStackedWidget()
+        empty_lbl = QLabel(empty_text)
+        empty_lbl.setObjectName("MutedLabel")
+        empty_lbl.setAlignment(Qt.AlignCenter)
+        empty_lbl.setWordWrap(True)
+        empty_lbl.setContentsMargins(16, 12, 16, 12)
+        empty_lbl.setFont(QFont("Segoe UI", 9))
+        stack.addWidget(empty_lbl)
+        stack.addWidget(widget)
+        stack.setCurrentIndex(0)
+        return stack, empty_lbl
 
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(12, 12, 12, 8)
-        main_layout.setSpacing(10)
+        main_layout.setContentsMargins(8, 6, 8, 6)
+        main_layout.setSpacing(6)
 
-        # --- Control deck: Target & Launch | (Active Protection + Quick Actions) ---
+        # --- Compact Control deck: Target & Launch | (Active Protection + Quick Actions) ---
         controls = QWidget()
+        controls.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         controls_layout = QHBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(10)
+        controls_layout.setSpacing(8)
         controls_layout.addWidget(self._build_target_launch_group(), 3)
 
         side_col = QVBoxLayout()
-        side_col.setSpacing(10)
+        side_col.setContentsMargins(0, 0, 0, 0)
+        side_col.setSpacing(6)
         side_col.addWidget(self._build_protection_group())
         side_col.addWidget(self._build_quick_actions_group())
         controls_layout.addLayout(side_col, 1)
@@ -322,7 +344,7 @@ class VoidBoxMainWindow(QMainWindow):
         results = QWidget()
         results_layout = QVBoxLayout(results)
         results_layout.setContentsMargins(0, 0, 0, 0)
-        results_layout.setSpacing(8)
+        results_layout.setSpacing(6)
 
         self.verdict_banner = VerdictBanner()
         results_layout.addWidget(self.verdict_banner)
@@ -348,16 +370,16 @@ class VoidBoxMainWindow(QMainWindow):
              "Interactive Any.Run-style attack graph of processes, files, registry, network/SNI, and YARA hits"),
             (self._build_process_tree_tab(), "Processes",
              "Observed process hierarchy and target metadata"),
-            (self._build_network_dns_tab(), "Network && DNS",
-             "Live connections (block/unblock IPs) and DNS queries"),
+            (self._build_network_dns_tab(), "Network",
+             "Wireshark-style live network stream: TCP/UDP connections, TLS SNI, HTTP Host, DNS, and FakeNet"),
             (self._build_detections_quarantine_tab(), "Detections",
-             "YARA signature matches, captured TLS SNI / FakeNet C2 decoys, and quarantined dropped files"),
+             "[Pro] YARA signature matches, captured TLS SNI / FakeNet C2 decoys, and quarantined dropped files"),
             (self._build_files_registry_tab(), "Files && Reg",
-             "File system and registry activity"),
+             "[Pro] File system and registry activity"),
             (self._build_memory_evasion_tab(), "Memory",
-             "Memory dumps, extracted IOCs and anti-VM / ETW evasion feed"),
+             "[Pro] Memory dumps, extracted IOCs and anti-VM / ETW evasion feed"),
             (self._build_diff_sandbox_tab(), "Diff && Sandbox",
-             "Before/after system diff and Windows Sandbox (.wsb) generator"),
+             "[Pro] Before/after system diff and Windows Sandbox (.wsb) generator"),
         )
         for page, title, tip in telemetry_pages:
             idx = self.telemetry_tabs.addTab(page, title)
@@ -367,12 +389,12 @@ class VoidBoxMainWindow(QMainWindow):
 
         self.main_splitter = QSplitter(Qt.Vertical)
         self.main_splitter.setChildrenCollapsible(False)
-        self.main_splitter.setHandleWidth(6)
+        self.main_splitter.setHandleWidth(5)
         self.main_splitter.addWidget(controls)
         self.main_splitter.addWidget(results)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([315, 545])
+        self.main_splitter.setSizes([215, 645])
         main_layout.addWidget(self.main_splitter, 1)
 
         self._build_menu_bar()
@@ -388,7 +410,7 @@ class VoidBoxMainWindow(QMainWindow):
 
     def _build_target_launch_group(self) -> QGroupBox:
         group = QGroupBox("Target && Launch")
-        layout = self._group_layout(group)
+        layout = self._group_layout(group, compact=True)
 
         self.target_mode_tabs = QTabWidget()
         self._configure_tab_widget(self.target_mode_tabs)
@@ -407,7 +429,8 @@ class VoidBoxMainWindow(QMainWindow):
         layout.addWidget(self.target_mode_tabs, 1)
 
         launch_row = QHBoxLayout()
-        launch_row.setSpacing(6)
+        launch_row.setContentsMargins(0, 0, 0, 0)
+        launch_row.setSpacing(5)
 
         timeout_label = QLabel("Timeout")
         self.timeout_combo = QComboBox()
@@ -417,7 +440,7 @@ class VoidBoxMainWindow(QMainWindow):
         self._configure_combo(
             self.timeout_combo,
             "Automatically stop the session and export the report after this time",
-            min_chars=12,
+            min_chars=10,
         )
         timeout_label.setBuddy(self.timeout_combo)
         timeout_label.setToolTip(self.timeout_combo.toolTip())
@@ -437,40 +460,37 @@ class VoidBoxMainWindow(QMainWindow):
 
         launch_row.addStretch(1)
 
-        self.btn_start = self._make_button(
-            "Start Analysis",
-            "Launch the target in the monitored sandbox and start collecting telemetry",
-            "primary",
-        )
-        launch_row.addWidget(self.btn_start)
-        layout.addLayout(launch_row)
-
-        session_row = QHBoxLayout()
-        session_row.setSpacing(6)
         self.btn_freeze = self._make_button(
             "Freeze", "Suspend all target processes (they can be resumed later)", "warning"
         )
+        self.btn_freeze.setProperty("compact", True)
         self.btn_resume = self._make_button("Resume", "Resume the frozen target processes", "success")
+        self.btn_resume.setProperty("compact", True)
         self.btn_stop_export = self._make_button(
             "Stop && Export",
             "Stop the session, terminate the target and export the full report",
             "warning",
         )
+        self.btn_stop_export.setProperty("compact", True)
         self.btn_force_kill = self._make_button(
             "Force Kill", "Immediately terminate the whole target process tree", "danger"
         )
-        for btn in (self.btn_freeze, self.btn_resume, self.btn_stop_export, self.btn_force_kill):
-            session_row.addWidget(btn)
-        session_row.addStretch(1)
-
-        layout.addLayout(session_row)
+        self.btn_force_kill.setProperty("compact", True)
+        self.btn_start = self._make_button(
+            "Start Analysis",
+            "Launch the target in the monitored sandbox and start collecting telemetry",
+            "primary",
+        )
+        for btn in (self.btn_freeze, self.btn_resume, self.btn_stop_export, self.btn_force_kill, self.btn_start):
+            launch_row.addWidget(btn)
+        layout.addLayout(launch_row)
         return group
 
     def _build_protection_group(self) -> QGroupBox:
         group = QGroupBox("Active Protection")
         layout = QVBoxLayout(group)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(3)
 
         self.chk_block_outbound = QCheckBox("Block all outbound traffic")
         self.chk_block_outbound.setToolTip(
@@ -488,7 +508,10 @@ class VoidBoxMainWindow(QMainWindow):
         for chk in (self.chk_block_outbound, self.chk_strict_lockdown, self.chk_self_protect):
             layout.addWidget(chk)
 
-        tamper_label = QLabel("Tamper action")
+        tamper_row = QHBoxLayout()
+        tamper_row.setContentsMargins(0, 0, 0, 0)
+        tamper_row.setSpacing(6)
+        tamper_label = QLabel("Tamper:")
         tamper_label.setObjectName("MutedLabel")
         self.tamper_action_combo = QComboBox()
         self.tamper_action_combo.addItem("Freeze + Dump + Kill", TamperAction.FREEZE_DUMP_KILL)
@@ -501,29 +524,34 @@ class VoidBoxMainWindow(QMainWindow):
         tamper_label.setToolTip(self.tamper_action_combo.toolTip())
         self.chk_self_protect.toggled.connect(self.tamper_action_combo.setEnabled)
         self.chk_self_protect.toggled.connect(tamper_label.setEnabled)
-        layout.addWidget(tamper_label)
-        layout.addWidget(self.tamper_action_combo)
+        tamper_row.addWidget(tamper_label)
+        tamper_row.addWidget(self.tamper_action_combo, 1)
+        layout.addLayout(tamper_row)
         return group
 
     def _build_quick_actions_group(self) -> QGroupBox:
         group = QGroupBox("Quick Actions")
         grid = QGridLayout(group)
-        grid.setContentsMargins(10, 8, 10, 8)
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
+        grid.setContentsMargins(8, 4, 8, 4)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
 
         self.btn_save_report = self._make_button(
             "Save Report", "Export the current session report to disk now (Ctrl+S)"
         )
+        self.btn_save_report.setProperty("compact", True)
         self.btn_open_logs = self._make_button(
             "Open Logs", "Open the folder that contains session logs and exported reports"
         )
+        self.btn_open_logs.setProperty("compact", True)
         self.btn_blacklist = self._make_button(
-            "IP Blacklist", "View and edit the firewall IP blacklist"
+            "Blacklist", "View and edit the firewall IP blacklist"
         )
+        self.btn_blacklist.setProperty("compact", True)
         self.btn_rules = self._make_button(
             "Rules", "Browse heuristic detection rules with examples and MITRE ATT&CK IDs"
         )
+        self.btn_rules.setProperty("compact", True)
         self.btn_copy_ai_prompt = self._make_button(
             "Copy AI",
             "Copy a compact, clipboard-safe AI triage summary with MITRE ATT&CK IDs and defanged IOCs",
@@ -539,19 +567,23 @@ class VoidBoxMainWindow(QMainWindow):
             "Open the clean VirusTotal upload page in an independent mini browser window",
         )
         self.btn_vt_web.setProperty("compact", True)
-        for i, btn in enumerate((self.btn_save_report, self.btn_open_logs, self.btn_blacklist, self.btn_rules)):
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(4)
+        for btn in (self.btn_save_report, self.btn_open_logs, self.btn_blacklist, self.btn_rules):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-            grid.addWidget(btn, i // 2, i % 2)
+            top_row.addWidget(btn, 1)
+        grid.addLayout(top_row, 0, 0)
+
         bottom_row = QHBoxLayout()
         bottom_row.setContentsMargins(0, 0, 0, 0)
-        bottom_row.setSpacing(6)
+        bottom_row.setSpacing(4)
         for btn in (self.btn_copy_ai_prompt, self.btn_vt_scan, self.btn_vt_web):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
             bottom_row.addWidget(btn, 1)
-        grid.addLayout(bottom_row, 2, 0, 1, 2)
-        grid.setRowMinimumHeight(0, 34)
-        grid.setRowMinimumHeight(1, 34)
-        grid.setRowMinimumHeight(2, 34)
+        grid.addLayout(bottom_row, 1, 0)
+
         show_vt = self._load_show_vt_buttons()
         self.btn_vt_scan.setVisible(show_vt)
         self.btn_vt_web.setVisible(show_vt)
@@ -609,12 +641,25 @@ class VoidBoxMainWindow(QMainWindow):
             self._theme_actions[theme_id] = act
         settings_menu.addSeparator()
         panels_menu = settings_menu.addMenu("Panels / Tabs")
+        act_preset_simple = panels_menu.addAction("Simple View (4 Core Tabs)")
+        act_preset_simple.setStatusTip("Show only Timeline, Behavior Map, Processes, and Network")
+        act_preset_simple.triggered.connect(lambda: self._apply_tab_preset(pro=False))
+        act_preset_pro = panels_menu.addAction("Show All Pro Tabs (8 Tabs)")
+        act_preset_pro.setStatusTip("Show all beginner + Pro tabs (Detections, Files & Reg, Memory, Diff & Sandbox)")
+        act_preset_pro.triggered.connect(lambda: self._apply_tab_preset(pro=True))
+        panels_menu.addSeparator()
+
+        saved_vis = self._load_saved_tab_visibility()
         self._tab_toggle_actions: list[Any] = []
         for t_idx in range(self.telemetry_tabs.count()):
             tab_title = self.telemetry_tabs.tabText(t_idx).replace("&&", "&")
-            act_tab = panels_menu.addAction(tab_title)
+            is_pro = t_idx >= 4
+            menu_label = f"{tab_title} (Pro)" if is_pro else tab_title
+            default_vis = (t_idx < 4)
+            visible = bool(saved_vis.get(str(t_idx), default_vis)) if t_idx > 0 else True
+            act_tab = panels_menu.addAction(menu_label)
             act_tab.setCheckable(True)
-            act_tab.setChecked(True)
+            act_tab.setChecked(visible)
             if t_idx == 0:
                 act_tab.setEnabled(False)
                 act_tab.setStatusTip("Primary Timeline & Verdict tab stays pinned")
@@ -622,6 +667,8 @@ class VoidBoxMainWindow(QMainWindow):
                 act_tab.setStatusTip(f"Show or hide the {tab_title} tab")
                 act_tab.toggled.connect(lambda checked, idx=t_idx: self._on_toggle_tab_visible(idx, checked))
             self._tab_toggle_actions.append(act_tab)
+            if hasattr(self.telemetry_tabs, "setTabVisible"):
+                self.telemetry_tabs.setTabVisible(t_idx, visible)
 
         self.act_show_vt_buttons = settings_menu.addAction("Show VirusTotal Quick Buttons")
         self.act_show_vt_buttons.setCheckable(True)
@@ -837,9 +884,38 @@ class VoidBoxMainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _load_saved_tab_visibility(self) -> dict[str, bool]:
+        try:
+            from voidbox.gui.vt_widget import _load_ui_settings
+
+            raw = _load_ui_settings().get("visible_tabs")
+            if isinstance(raw, dict):
+                return {str(k): bool(v) for k, v in raw.items()}
+        except Exception:
+            pass
+        return {}
+
+    def _save_tab_visibility(self) -> None:
+        try:
+            from voidbox.gui.vt_widget import _save_ui_settings
+
+            vis = {str(i): bool(act.isChecked()) for i, act in enumerate(self._tab_toggle_actions)}
+            _save_ui_settings({"visible_tabs": vis})
+        except Exception:
+            pass
+
+    def _apply_tab_preset(self, pro: bool) -> None:
+        for i, act in enumerate(self._tab_toggle_actions):
+            if i == 0:
+                continue
+            target_vis = True if pro else (i < 4)
+            act.setChecked(target_vis)
+        self._save_tab_visibility()
+
     def _on_toggle_tab_visible(self, tab_index: int, visible: bool) -> None:
         if hasattr(self.telemetry_tabs, "setTabVisible"):
             self.telemetry_tabs.setTabVisible(tab_index, bool(visible))
+        self._save_tab_visibility()
 
     def _set_open_logs_highlight(self, highlighted: bool) -> None:
         if highlighted:
@@ -1215,13 +1291,30 @@ class VoidBoxMainWindow(QMainWindow):
         self._sync_hits_table(hits)
         self._sync_process_tree(processes)
         self._sync_metadata(metadata)
-        self._sync_connections_table(connections)
+        self._sync_network_stream(connections, dns_queries, tls_sni, fake_reqs)
         self._sync_dns_table(dns_queries)
         self._sync_memory_dumps(memory_dumps)
         self._sync_system_diff(sys_diff)
         self._sync_yara_table(yara_matches)
         self._sync_sni_fakenet_table(tls_sni, fake_reqs, fake_net_active=False, fake_net_url="")
         self._sync_quarantine_table(quarantined)
+
+        h_cnt = sum(1 for h in hits if h.score_delta > 0)
+        net_cnt = len(connections) + len(tls_sni) + len(dns_queries) + len(fake_reqs)
+        ev_summary = f"{h_cnt} heuristic(s) | {len(yara_matches)} YARA | {len(quarantined)} dropped | {net_cnt} net"
+        self.verdict_banner.update_state(
+            verdict=verdict,
+            score=score,
+            reason=f"[LOADED REPORT] {reason}" if reason else "[LOADED REPORT]",
+            elapsed_ms=duration_ms,
+            remaining_s=None,
+            is_admin=is_admin,
+            is_sandbox=is_sandbox,
+            frozen=False,
+            fake_net_active=bool(fake_reqs),
+            fake_net_fooled=len(fake_reqs),
+            evidence_summary=ev_summary,
+        )
 
         summary = SessionSummary(
             session_id=sid,
@@ -1324,9 +1417,9 @@ class VoidBoxMainWindow(QMainWindow):
     def _build_file_target_tab(self) -> QWidget:
         tab = QWidget()
         grid = QGridLayout(tab)
-        grid.setContentsMargins(8, 8, 8, 8)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        grid.setContentsMargins(6, 4, 6, 4)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(4)
 
         self.file_path_edit = QLineEdit()
         self.file_path_edit.setObjectName("MonospaceInput")
@@ -1334,34 +1427,40 @@ class VoidBoxMainWindow(QMainWindow):
         self.file_path_edit.setToolTip("Full path of the executable or script to analyze")
         self.file_path_edit.setClearButtonEnabled(True)
         self.browse_file_btn = self._make_button("Browse...", "Pick the target file")
+        self.browse_file_btn.setProperty("compact", True)
 
         self.args_edit = QLineEdit()
         self.args_edit.setObjectName("MonospaceInput")
-        self.args_edit.setPlaceholderText("Optional")
+        self.args_edit.setPlaceholderText("Optional args")
         self.args_edit.setToolTip("Optional command-line arguments passed to the target")
         self.args_edit.setClearButtonEnabled(True)
 
         self.workdir_edit = QLineEdit()
         self.workdir_edit.setObjectName("MonospaceInput")
-        self.workdir_edit.setPlaceholderText("Optional (defaults to the target's folder)")
+        self.workdir_edit.setPlaceholderText("Defaults to target folder")
         self.workdir_edit.setToolTip("Working directory for the target process")
         self.workdir_edit.setClearButtonEnabled(True)
         self.browse_workdir_btn = self._make_button("Browse...", "Pick the working directory")
+        self.browse_workdir_btn.setProperty("compact", True)
 
-        rows = (
-            ("File", self.file_path_edit, self.browse_file_btn),
-            ("Arguments", self.args_edit, None),
-            ("Working dir", self.workdir_edit, self.browse_workdir_btn),
-        )
-        for row, (text, edit, btn) in enumerate(rows):
-            label = QLabel(text)
-            label.setBuddy(edit)
-            grid.addWidget(label, row, 0)
-            grid.addWidget(edit, row, 1)
-            if btn is not None:
-                grid.addWidget(btn, row, 2)
+        lbl_file = QLabel("File")
+        lbl_file.setBuddy(self.file_path_edit)
+        grid.addWidget(lbl_file, 0, 0)
+        grid.addWidget(self.file_path_edit, 0, 1, 1, 3)
+        grid.addWidget(self.browse_file_btn, 0, 4)
+
+        lbl_args = QLabel("Args")
+        lbl_args.setBuddy(self.args_edit)
+        lbl_wd = QLabel("Work dir")
+        lbl_wd.setBuddy(self.workdir_edit)
+        grid.addWidget(lbl_args, 1, 0)
+        grid.addWidget(self.args_edit, 1, 1)
+        grid.addWidget(lbl_wd, 1, 2)
+        grid.addWidget(self.workdir_edit, 1, 3)
+        grid.addWidget(self.browse_workdir_btn, 1, 4)
+
         grid.setColumnStretch(1, 1)
-        grid.setRowStretch(len(rows), 1)
+        grid.setColumnStretch(3, 2)
         return tab
     def _build_timeline_verdict_tab(self) -> QWidget:
         tab = QWidget()
@@ -1518,69 +1617,91 @@ class VoidBoxMainWindow(QMainWindow):
     def _build_network_dns_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
-
-        splitter = QSplitter(Qt.Vertical)
-
-        # Top: Connections + Inline Block/Unblock controls
-        conn_group = QGroupBox("Live Network Connections")
-        conn_layout = self._group_layout(conn_group)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
 
         net_bar = QHBoxLayout()
         net_bar.setSpacing(6)
+
+        proto_lbl = QLabel("Proto")
+        self.net_proto_combo = QComboBox()
+        for p in ("ALL", "TCP", "UDP", "TLS", "HTTP", "DNS", "FAKE NET", "BLOCKED"):
+            self.net_proto_combo.addItem(p, p)
+        self._configure_combo(self.net_proto_combo, "Filter live network stream by protocol", min_chars=8)
+        proto_lbl.setBuddy(self.net_proto_combo)
+
+        self.net_search_edit = QLineEdit()
+        self.net_search_edit.setPlaceholderText("Filter IP, domain, SNI, port, or process...")
+        self.net_search_edit.setToolTip("Filter network traffic rows (Wireshark-style substring filter)")
+        self.net_search_edit.setClearButtonEnabled(True)
+
+        self.net_hint_label = QLabel("0 connections | 0 TLS/HTTP | 0 DNS")
+        self.net_hint_label.setObjectName("MutedLabel")
+
         self.btn_block_ip = self._make_button(
             "Block IP",
-            "Block traffic to/from the selected connection's remote IP in Windows Firewall",
+            "Block traffic to/from the selected row's remote IP in Windows Firewall",
             "danger",
         )
+        self.btn_block_ip.setProperty("compact", True)
         self.btn_unblock_ip = self._make_button(
             "Unblock IP",
-            "Remove the firewall block rule for the selected connection's remote IP",
+            "Remove the firewall block rule for the selected row's remote IP",
         )
-        self.net_hint_label = QLabel("Select or right-click a row to block/unblock its remote IP.")
-        self.net_hint_label.setObjectName("MutedLabel")
+        self.btn_unblock_ip.setProperty("compact", True)
+        self.btn_net_open_pcap = self._make_button(
+            "Open PCAP",
+            "Open the captured capture_lite.pcap file in Wireshark / default viewer",
+        )
+        self.btn_net_open_pcap.setProperty("compact", True)
+
+        net_bar.addWidget(proto_lbl)
+        net_bar.addWidget(self.net_proto_combo)
+        net_bar.addWidget(self.net_search_edit, 1)
+        net_bar.addWidget(self.net_hint_label)
         net_bar.addWidget(self.btn_block_ip)
         net_bar.addWidget(self.btn_unblock_ip)
-        net_bar.addWidget(self.net_hint_label, 1)
+        net_bar.addWidget(self.btn_net_open_pcap)
+        layout.addLayout(net_bar)
 
-        self.connections_table = QTableWidget(0, 9)
+        self.connections_table = QTableWidget(0, 8)
         self.connections_table.setHorizontalHeaderLabels(
-            ["PID", "Process", "Proto", "Local", "Remote IP", "Port", "Domain", "State", "Status"]
+            ["Time", "Proto", "PID / Process", "Source", "Destination", "Domain / SNI / Host", "State / Info", "Status"]
         )
         self._configure_readonly_table(self.connections_table)
         self.connections_table.setContextMenuPolicy(Qt.CustomContextMenu)
         c_hdr = self.connections_table.horizontalHeader()
-        for idx in range(6):
+        for idx in (0, 1, 2, 3, 4, 7):
             c_hdr.setSectionResizeMode(idx, QHeaderView.ResizeToContents)
+        c_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
         c_hdr.setSectionResizeMode(6, QHeaderView.Stretch)
-        c_hdr.setSectionResizeMode(7, QHeaderView.ResizeToContents)
-        c_hdr.setSectionResizeMode(8, QHeaderView.ResizeToContents)
 
-        conn_layout.addLayout(net_bar)
-        conn_layout.addWidget(self.connections_table, 1)
+        self._net_stack, self._net_empty_label = self._wrap_with_empty_state(
+            self.connections_table,
+            "No network activity captured yet.\n\n"
+            "Possible reasons:\n"
+            "- Target has not made any network requests yet\n"
+            "- Outbound network blocking / lockdown is enabled\n"
+            "- Target reused an already-running process outside the Job Object",
+        )
+        layout.addWidget(self._net_stack, 1)
 
-        # Bottom: DNS Queries
-        dns_group = QGroupBox("Live DNS Queries")
-        dns_layout = self._group_layout(dns_group)
+        # Hidden compatibility table (all DNS queries are merged directly into the unified Wireshark stream above)
         self.dns_table = QTableWidget(0, 4)
-        self.dns_table.setHorizontalHeaderLabels(["Domain", "Record Type", "Resolved IPs", "First Seen"])
-        self._configure_readonly_table(self.dns_table)
-        d_hdr = self.dns_table.horizontalHeader()
-        d_hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        d_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        d_hdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        d_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        dns_layout.addWidget(self.dns_table)
-
-        splitter.addWidget(conn_group)
-        splitter.addWidget(dns_group)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        splitter.setSizes([300, 200])
-
-        layout.addWidget(splitter, 1)
+        self.dns_table.setVisible(False)
         return tab
+
+    def _build_yara_empty_text(self) -> str:
+        n_rules = 0
+        eng_name = "builtin"
+        try:
+            ye = getattr(self.controller, "yara_engine", None)
+            if ye is not None:
+                n_rules = int(getattr(ye, "rule_count", 0) or 0)
+                eng_name = str(getattr(ye, "engine_name", "builtin") or "builtin")
+        except Exception:
+            pass
+        return f"No YARA matches found.\n\nLoaded rules: {n_rules}  |  Engine: {eng_name}"
 
     def _build_detections_quarantine_tab(self) -> QWidget:
         tab = QWidget()
@@ -1627,7 +1748,11 @@ class VoidBoxMainWindow(QMainWindow):
             yh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         yh.setSectionResizeMode(4, QHeaderView.Stretch)
         yh.setSectionResizeMode(5, QHeaderView.Stretch)
-        yara_layout.addWidget(self.yara_table)
+        self._yara_stack, self._yara_empty_label = self._wrap_with_empty_state(
+            self.yara_table,
+            self._build_yara_empty_text(),
+        )
+        yara_layout.addWidget(self._yara_stack)
 
         # 2. Captured TLS SNI / HTTP Host + FakeNet Fooled C2 (top-right)
         sni_group = QGroupBox("Captured TLS SNI / HTTP Host && FakeNet Decoy Intercepts")
@@ -1642,7 +1767,11 @@ class VoidBoxMainWindow(QMainWindow):
         sh.setSectionResizeMode(1, QHeaderView.Stretch)
         sh.setSectionResizeMode(2, QHeaderView.Stretch)
         sh.setSectionResizeMode(3, QHeaderView.Stretch)
-        sni_layout.addWidget(self.sni_fakenet_table)
+        self._sni_stack, self._sni_empty_label = self._wrap_with_empty_state(
+            self.sni_fakenet_table,
+            "No TLS SNI, HTTP Host, or FakeNet intercepts yet.",
+        )
+        sni_layout.addWidget(self._sni_stack)
 
         top_splitter.addWidget(yara_group)
         top_splitter.addWidget(sni_group)
@@ -1660,7 +1789,11 @@ class VoidBoxMainWindow(QMainWindow):
         for col in (0, 1, 2, 4):
             qh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         qh.setSectionResizeMode(3, QHeaderView.Stretch)
-        q_layout.addWidget(self.quarantine_table)
+        self._quarantine_stack, self._quarantine_empty_label = self._wrap_with_empty_state(
+            self.quarantine_table,
+            "No dropped executables or scripts quarantined yet.",
+        )
+        q_layout.addWidget(self._quarantine_stack)
 
         splitter.addWidget(top_splitter)
         splitter.addWidget(q_group)
@@ -1686,7 +1819,11 @@ class VoidBoxMainWindow(QMainWindow):
         f_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         f_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         f_hdr.setSectionResizeMode(3, QHeaderView.Stretch)
-        file_layout.addWidget(self.file_table)
+        self._file_stack, _ = self._wrap_with_empty_state(
+            self.file_table,
+            "No filesystem watchdog events captured yet.",
+        )
+        file_layout.addWidget(self._file_stack)
 
         reg_group = QGroupBox("Registry Watcher Events")
         reg_layout = self._group_layout(reg_group)
@@ -1698,7 +1835,11 @@ class VoidBoxMainWindow(QMainWindow):
         r_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         r_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         r_hdr.setSectionResizeMode(3, QHeaderView.Stretch)
-        reg_layout.addWidget(self.registry_table)
+        self._reg_stack, _ = self._wrap_with_empty_state(
+            self.registry_table,
+            "No registry modifications captured yet.",
+        )
+        reg_layout.addWidget(self._reg_stack)
 
         splitter.addWidget(file_group)
         splitter.addWidget(reg_group)
@@ -1751,7 +1892,12 @@ class VoidBoxMainWindow(QMainWindow):
         m_hdr.setSectionResizeMode(0, QHeaderView.Stretch)
         m_hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         m_hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        ioc_layout.addWidget(self.memory_ioc_tree)
+        self._mem_ioc_stack, self._mem_ioc_empty_label = self._wrap_with_empty_state(
+            self.memory_ioc_tree,
+            "No memory indicators extracted yet.\n\n"
+            "Click 'Dump Memory' while a session is active to scan process memory for URLs, IPs, webhooks, and suspicious APIs.",
+        )
+        ioc_layout.addWidget(self._mem_ioc_stack)
 
         evasion_group = QGroupBox("Anti-VM Evasion && ETW / Sysmon / PowerShell 4104 Feed")
         evasion_layout = self._group_layout(evasion_group)
@@ -1767,7 +1913,11 @@ class VoidBoxMainWindow(QMainWindow):
         e_hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         e_hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         e_hdr.setSectionResizeMode(5, QHeaderView.Stretch)
-        evasion_layout.addWidget(self.evasion_feed_table)
+        self._evasion_stack, _ = self._wrap_with_empty_state(
+            self.evasion_feed_table,
+            "No anti-VM evasion, PowerShell 4104, or ETW alerts captured yet.",
+        )
+        evasion_layout.addWidget(self._evasion_stack)
 
         splitter.addWidget(ioc_group)
         splitter.addWidget(evasion_group)
@@ -1867,6 +2017,9 @@ class VoidBoxMainWindow(QMainWindow):
 
         self.btn_block_ip.clicked.connect(self._on_block_selected_ip)
         self.btn_unblock_ip.clicked.connect(self._on_unblock_selected_ip)
+        self.btn_net_open_pcap.clicked.connect(self._on_open_pcap_clicked)
+        self.net_proto_combo.currentIndexChanged.connect(self._rebuild_network_stream_from_cache)
+        self.net_search_edit.textChanged.connect(self._rebuild_network_stream_from_cache)
         self.connections_table.customContextMenuRequested.connect(self._on_conn_context_menu)
 
         self.btn_dump_memory.clicked.connect(self._on_dump_memory_clicked)
@@ -1997,22 +2150,33 @@ class VoidBoxMainWindow(QMainWindow):
         self._replayed_summary = None
         self._replayed_report_dir = ""
 
+        self._net_cache = ([], [], [], [])
         self.timeline_table.setRowCount(0)
         self.transitions_table.setRowCount(0)
         self.hits_table.setRowCount(0)
         self.process_tree.clear()
         self.metadata_view.setPlainText(_format_metadata_text(None))
         self.connections_table.setRowCount(0)
+        self._net_stack.setCurrentIndex(0)
+        self.net_hint_label.setText("0 connections | 0 TLS/HTTP | 0 DNS")
         self.dns_table.setRowCount(0)
         self.yara_table.setRowCount(0)
+        self._yara_empty_label.setText(self._build_yara_empty_text())
+        self._yara_stack.setCurrentIndex(0)
         self.sni_fakenet_table.setRowCount(0)
+        self._sni_stack.setCurrentIndex(0)
         self.quarantine_table.setRowCount(0)
+        self._quarantine_stack.setCurrentIndex(0)
         self.fakenet_tab_status.setText("FakeNet Decoy: Inactive (enable in Settings -> Protection Rules)")
         self.fakenet_tab_status.setStyleSheet("")
         self.file_table.setRowCount(0)
+        self._file_stack.setCurrentIndex(0)
         self.registry_table.setRowCount(0)
+        self._reg_stack.setCurrentIndex(0)
         self.memory_ioc_tree.clear()
+        self._mem_ioc_stack.setCurrentIndex(0)
         self.evasion_feed_table.setRowCount(0)
+        self._evasion_stack.setCurrentIndex(0)
         self.mem_status_label.setText("No memory dumps captured yet.")
         self.kill_switch_alert.setVisible(False)
         self.kill_switch_alert.setText("")
@@ -2226,13 +2390,17 @@ class VoidBoxMainWindow(QMainWindow):
         row = self.connections_table.currentRow()
         if row < 0:
             return "", ""
-        ip_item = self.connections_table.item(row, 4)
-        pid_item = self.connections_table.item(row, 0)
-        proc_item = self.connections_table.item(row, 1)
-        ip = ip_item.text().strip() if ip_item else ""
-        ctx = ""
-        if pid_item or proc_item:
-            ctx = f"PID {pid_item.text().strip() if pid_item else '?'} ({proc_item.text().strip() if proc_item else '?'})"
+        first_item = self.connections_table.item(row, 0)
+        ip = str(first_item.data(Qt.UserRole) or "").strip() if first_item is not None else ""
+        if not ip:
+            dest_item = self.connections_table.item(row, 4)
+            raw_dest = dest_item.text().strip() if dest_item is not None else ""
+            if ":" in raw_dest and not raw_dest.startswith("["):
+                ip = raw_dest.rsplit(":", 1)[0].strip()
+            else:
+                ip = raw_dest
+        proc_item = self.connections_table.item(row, 2)
+        ctx = proc_item.text().strip() if proc_item is not None else ""
         return ip, ctx
 
     def _on_block_selected_ip(self) -> None:
@@ -2379,29 +2547,6 @@ class VoidBoxMainWindow(QMainWindow):
         self._current_pcap_path = str(snapshot.get("pcap_path") or "")
         self._current_quarantine_dir = str(snapshot.get("quarantine_dir") or "")
 
-        self.verdict_banner.update_state(
-            verdict=verdict,
-            score=score,
-            reason=reason,
-            elapsed_ms=elapsed_ms,
-            remaining_s=remaining_s,
-            is_admin=is_admin,
-            is_sandbox=is_sandbox,
-            frozen=frozen,
-            fake_net_active=fake_net_active,
-            fake_net_fooled=fake_net_fooled,
-        )
-
-        ks: Optional[KillSwitchRecord] = snapshot.get("kill_switch")
-        if ks is not None and getattr(ks, "triggered", False):
-            pid_txt = f"PID {ks.offending_pid}" if ks.offending_pid is not None else "unknown PID"
-            self.kill_switch_alert.setText(
-                f"[SELF-PROTECT KILL-SWITCH TRIGGERED] {ks.reason} | Action: {ks.action_taken} | Offending: {pid_txt}"
-            )
-            self.kill_switch_alert.setVisible(True)
-        elif self.kill_switch_alert.isVisible():
-            self.kill_switch_alert.setVisible(False)
-
         transitions: list[VerdictTransition] = snapshot.get("transitions") or []
         self._sync_transitions_table(transitions)
 
@@ -2415,9 +2560,10 @@ class VoidBoxMainWindow(QMainWindow):
         self._sync_metadata(metadata)
 
         connections: list[NetworkConnInfo] = snapshot.get("connections") or []
-        self._sync_connections_table(connections)
-
         dns_queries: list[DnsQueryInfo] = snapshot.get("dns_queries") or []
+        tls_sni = list(snapshot.get("tls_sni_records") or [])
+        fake_net_reqs = list(snapshot.get("fake_net_requests") or [])
+        self._sync_network_stream(connections, dns_queries, tls_sni, fake_net_reqs)
         self._sync_dns_table(dns_queries)
 
         memory_dumps: list[MemoryDumpResult] = snapshot.get("memory_dumps") or self._manual_dumps_cache
@@ -2429,12 +2575,40 @@ class VoidBoxMainWindow(QMainWindow):
         yara_matches = list(snapshot.get("yara_matches") or [])
         self._sync_yara_table(yara_matches)
 
-        tls_sni = list(snapshot.get("tls_sni_records") or [])
-        fake_net_reqs = list(snapshot.get("fake_net_requests") or [])
         self._sync_sni_fakenet_table(tls_sni, fake_net_reqs, fake_net_active, fake_net_url)
 
         quarantined_files = list(snapshot.get("quarantined_files") or [])
         self._sync_quarantine_table(quarantined_files)
+
+        h_cnt = sum(1 for h in hits if h.score_delta > 0)
+        net_cnt = len(connections) + len(tls_sni) + len(dns_queries) + len(fake_net_reqs)
+        ev_summary = ""
+        if running or verdict != VerdictStatus.IDLE or h_cnt or yara_matches or quarantined_files or net_cnt:
+            ev_summary = f"{h_cnt} heuristic(s) | {len(yara_matches)} YARA | {len(quarantined_files)} dropped | {net_cnt} net"
+
+        self.verdict_banner.update_state(
+            verdict=verdict,
+            score=score,
+            reason=reason,
+            elapsed_ms=elapsed_ms,
+            remaining_s=remaining_s,
+            is_admin=is_admin,
+            is_sandbox=is_sandbox,
+            frozen=frozen,
+            fake_net_active=fake_net_active,
+            fake_net_fooled=fake_net_fooled,
+            evidence_summary=ev_summary,
+        )
+
+        ks: Optional[KillSwitchRecord] = snapshot.get("kill_switch")
+        if ks is not None and getattr(ks, "triggered", False):
+            pid_txt = f"PID {ks.offending_pid}" if ks.offending_pid is not None else "unknown PID"
+            self.kill_switch_alert.setText(
+                f"[SELF-PROTECT KILL-SWITCH TRIGGERED] {ks.reason} | Action: {ks.action_taken} | Offending: {pid_txt}"
+            )
+            self.kill_switch_alert.setVisible(True)
+        elif self.kill_switch_alert.isVisible():
+            self.kill_switch_alert.setVisible(False)
 
     def _ingest_events(self, events: list[TelemetryEvent]) -> None:
         self._all_events.extend(events)
@@ -2566,6 +2740,7 @@ class VoidBoxMainWindow(QMainWindow):
             self.file_table.setItem(row, col, item)
         while self.file_table.rowCount() > _MAX_GUI_EVENTS:
             self.file_table.removeRow(0)
+        self._file_stack.setCurrentIndex(1)
         if do_scroll:
             self.file_table.scrollToBottom()
 
@@ -2586,6 +2761,7 @@ class VoidBoxMainWindow(QMainWindow):
             self.registry_table.setItem(row, col, item)
         while self.registry_table.rowCount() > _MAX_GUI_EVENTS:
             self.registry_table.removeRow(0)
+        self._reg_stack.setCurrentIndex(1)
         if do_scroll:
             self.registry_table.scrollToBottom()
 
@@ -2615,6 +2791,7 @@ class VoidBoxMainWindow(QMainWindow):
             self.evasion_feed_table.setItem(row, col, item)
         while self.evasion_feed_table.rowCount() > _MAX_GUI_EVENTS:
             self.evasion_feed_table.removeRow(0)
+        self._evasion_stack.setCurrentIndex(1)
         if do_scroll:
             self.evasion_feed_table.scrollToBottom()
 
@@ -2786,14 +2963,143 @@ class VoidBoxMainWindow(QMainWindow):
         self._last_metadata_sig = sig
         self.metadata_view.setPlainText(_format_metadata_text(metadata))
 
-    def _sync_connections_table(self, connections: list[NetworkConnInfo]) -> None:
-        sig = tuple(
-            (c.key, c.pid, c.process_name, c.protocol, c.local_ip, c.local_port, c.remote_ip, c.remote_port, c.domain, c.state, c.blocked)
-            for c in connections
+    def _rebuild_network_stream_from_cache(self) -> None:
+        self._last_conns_sig = None
+        conns, dns_q, tls_sni, fake_reqs = self._net_cache
+        self._sync_network_stream(conns, dns_q, tls_sni, fake_reqs)
+
+    def _sync_network_stream(
+        self,
+        connections: list[NetworkConnInfo],
+        dns_queries: list[DnsQueryInfo],
+        tls_sni: list[dict[str, Any]],
+        fake_net_reqs: list[dict[str, Any]],
+    ) -> None:
+        self._net_cache = (list(connections), list(dns_queries), list(tls_sni), list(fake_net_reqs))
+        proto_filter = str(self.net_proto_combo.currentData() or "ALL").upper()
+        needle = self.net_search_edit.text().strip().lower()
+        sig = (
+            proto_filter,
+            needle,
+            tuple((c.key, c.state, c.blocked, c.domain, c.last_seen_ms) for c in connections),
+            tuple((d.domain, tuple(d.resolved_ips), d.first_seen_ms) for d in dns_queries),
+            tuple((str(r.get("protocol", "")), str(r.get("sni") or r.get("host") or ""), str(r.get("remote_ip", "")), str(r.get("remote_port", ""))) for r in tls_sni),
+            tuple((str(f.get("method", "")), str(f.get("host", "")), str(f.get("path", ""))) for f in fake_net_reqs),
         )
         if sig == self._last_conns_sig:
             return
         self._last_conns_sig = sig
+
+        # Enrich TCP/UDP connections with IP -> SNI/DNS hostnames
+        ip_to_host: dict[str, str] = {}
+        for q in dns_queries:
+            if q.domain:
+                for ip in (q.resolved_ips or []):
+                    ip_to_host.setdefault(str(ip), q.domain)
+        for rec in tls_sni:
+            rip = str(rec.get("remote_ip") or "").strip()
+            host = str(rec.get("sni") or rec.get("host") or "").strip()
+            if rip and host:
+                ip_to_host[rip] = host
+
+        all_rows: list[dict[str, Any]] = []
+        for conn in connections:
+            host = conn.domain or ip_to_host.get(conn.remote_ip or "", "")
+            proto_up = (conn.protocol or "TCP").upper()
+            src = f"{conn.local_ip}:{conn.local_port}" if conn.local_ip else str(conn.local_port)
+            dst = f"{conn.remote_ip}:{conn.remote_port}" if conn.remote_ip else str(conn.remote_port)
+            all_rows.append(
+                {
+                    "sort_ms": float(conn.first_seen_ms or 0.0),
+                    "time": format_elapsed_ms(conn.first_seen_ms),
+                    "proto": proto_up,
+                    "proc": f"{conn.pid} ({conn.process_name or '?'})",
+                    "src": src,
+                    "dst": dst,
+                    "host": host or "-",
+                    "info": conn.state or "-",
+                    "status": "[BLOCKED]" if conn.blocked else "[ACTIVE]",
+                    "blocked": bool(conn.blocked),
+                    "ip": str(conn.remote_ip or ""),
+                }
+            )
+
+        for rec in tls_sni:
+            proto_up = str(rec.get("protocol") or "TLS").upper()
+            host = str(rec.get("sni") or rec.get("host") or "-")
+            rip = str(rec.get("remote_ip") or "")
+            rport = rec.get("remote_port") or ""
+            dst = f"{rip}:{rport}" if rip and rport else (rip or "-")
+            info = str(rec.get("path") or ("TLS ClientHello SNI" if proto_up == "TLS" else "HTTP Host"))
+            all_rows.append(
+                {
+                    "sort_ms": float(rec.get("elapsed_ms", 0.0) or 0.0),
+                    "time": format_elapsed_ms(float(rec.get("elapsed_ms", 0.0) or 0.0)) if rec.get("elapsed_ms") else "--",
+                    "proto": proto_up,
+                    "proc": "raw-socket",
+                    "src": "local",
+                    "dst": dst,
+                    "host": host,
+                    "info": info,
+                    "status": "[SNI/HOST]",
+                    "blocked": False,
+                    "ip": rip,
+                }
+            )
+
+        for q in dns_queries:
+            ips = ", ".join(q.resolved_ips) if q.resolved_ips else "(unresolved)"
+            first_ip = str(q.resolved_ips[0]) if q.resolved_ips else ""
+            all_rows.append(
+                {
+                    "sort_ms": float(q.first_seen_ms or 0.0),
+                    "time": format_elapsed_ms(q.first_seen_ms),
+                    "proto": "DNS",
+                    "proc": "OS DNS Cache",
+                    "src": "local",
+                    "dst": ips,
+                    "host": q.domain or "-",
+                    "info": f"Query {q.record_type or 'A'}",
+                    "status": "[DNS]",
+                    "blocked": False,
+                    "ip": first_ip,
+                }
+            )
+
+        for req in fake_net_reqs:
+            all_rows.append(
+                {
+                    "sort_ms": 0.0,
+                    "time": "--",
+                    "proto": "FAKE NET",
+                    "proc": "decoy-proxy",
+                    "src": "target",
+                    "dst": "127.0.0.1",
+                    "host": str(req.get("host") or "127.0.0.1"),
+                    "info": f"{req.get('method', 'GET')} {req.get('path', '/')} -> 200 OK",
+                    "status": "[FOOLED]",
+                    "blocked": False,
+                    "ip": "",
+                }
+            )
+
+        total_all = len(all_rows)
+        self.net_hint_label.setText(
+            f"{len(connections)} TCP/UDP | {len(tls_sni) + len(fake_net_reqs)} TLS/HTTP | {len(dns_queries)} DNS"
+        )
+
+        rows_to_render: list[dict[str, Any]] = []
+        for r in all_rows:
+            if proto_filter == "BLOCKED":
+                if not r["blocked"]:
+                    continue
+            elif proto_filter != "ALL" and r["proto"] != proto_filter:
+                continue
+            if needle:
+                blob = f"{r['proto']} {r['proc']} {r['src']} {r['dst']} {r['host']} {r['info']} {r['status']}".lower()
+                if needle not in blob:
+                    continue
+            rows_to_render.append(r)
 
         selected_row = self.connections_table.currentRow()
         sb = self.connections_table.verticalScrollBar()
@@ -2802,27 +3108,40 @@ class VoidBoxMainWindow(QMainWindow):
         self.connections_table.setUpdatesEnabled(False)
         try:
             self.connections_table.setRowCount(0)
-            for conn in connections:
+            for r in rows_to_render:
                 row = self.connections_table.rowCount()
                 self.connections_table.insertRow(row)
-                status_str = "[BLOCKED]" if conn.blocked else "[ACTIVE]"
-                local_str = f"{conn.local_ip}:{conn.local_port}" if conn.local_ip else str(conn.local_port)
+                proto_up = r["proto"]
+                is_blocked = r["blocked"]
+                if is_blocked:
+                    row_color = QColor("#fca5a5")
+                elif proto_up == "TLS":
+                    row_color = QColor("#7dd3fc")
+                elif proto_up == "HTTP":
+                    row_color = QColor("#86efac")
+                elif proto_up == "DNS":
+                    row_color = QColor("#5eead4")
+                elif proto_up == "FAKE NET":
+                    row_color = QColor("#d1d5db")
+                else:
+                    row_color = None
                 vals = [
-                    str(conn.pid),
-                    conn.process_name or "-",
-                    conn.protocol or "-",
-                    local_str,
-                    conn.remote_ip or "-",
-                    str(conn.remote_port),
-                    conn.domain or "-",
-                    conn.state or "-",
-                    status_str,
+                    r["time"],
+                    proto_up,
+                    r["proc"],
+                    r["src"],
+                    r["dst"],
+                    r["host"],
+                    r["info"],
+                    r["status"],
                 ]
                 for col, text in enumerate(vals):
                     item = QTableWidgetItem(text)
-                    if conn.blocked:
-                        item.setForeground(QColor("#fca5a5"))
-                    elif col == 8:
+                    if col == 0 and r["ip"]:
+                        item.setData(Qt.UserRole, r["ip"])
+                    if row_color is not None and (is_blocked or col in (1, 5, 7)):
+                        item.setForeground(row_color)
+                    elif col == 7 and text == "[ACTIVE]":
                         item.setForeground(QColor("#86efac"))
                     self.connections_table.setItem(row, col, item)
             if 0 <= selected_row < self.connections_table.rowCount():
@@ -2832,6 +3151,25 @@ class VoidBoxMainWindow(QMainWindow):
 
         if sb is not None:
             sb.setValue(min(scroll_val, sb.maximum()))
+
+        self._net_stack.setCurrentIndex(1 if self.connections_table.rowCount() > 0 else 0)
+        if total_all > 0 and self.connections_table.rowCount() == 0:
+            self._net_empty_label.setText(
+                f"No rows match the current filter ({total_all} total network item(s) captured).\n"
+                "Clear the protocol or search filter above to view all traffic."
+            )
+        elif total_all == 0:
+            self._net_empty_label.setText(
+                "No network activity captured yet.\n\n"
+                "Possible reasons:\n"
+                "- Target has not made any network requests yet\n"
+                "- Outbound network blocking / lockdown is enabled\n"
+                "- Target reused an already-running process outside the Job Object"
+            )
+
+    def _sync_connections_table(self, connections: list[NetworkConnInfo]) -> None:
+        _, dns_q, tls_sni, fake_reqs = self._net_cache
+        self._sync_network_stream(connections, dns_q, tls_sni, fake_reqs)
 
     def _sync_dns_table(self, dns_queries: list[DnsQueryInfo]) -> None:
         sig = tuple((d.domain, d.record_type, tuple(d.resolved_ips), d.first_seen_ms) for d in dns_queries)
@@ -2899,7 +3237,10 @@ class VoidBoxMainWindow(QMainWindow):
                     self.mem_status_label.setText(f"No memory dumps captured for PID {selected_pid}.")
                 elif not dumps:
                     self.mem_status_label.setText("No memory dumps captured yet.")
+                self._mem_ioc_stack.setCurrentIndex(0)
                 return
+
+            self._mem_ioc_stack.setCurrentIndex(1)
 
             total_bytes = sum(d.bytes_scanned for d in filtered)
             self.mem_status_label.setText(
@@ -3023,6 +3364,11 @@ class VoidBoxMainWindow(QMainWindow):
                 elif col == 3 and text != "-":
                     item.setForeground(QColor("#38bdf8"))
                 self.yara_table.setItem(row, col, item)
+        if self.yara_table.rowCount() == 0:
+            self._yara_empty_label.setText(self._build_yara_empty_text())
+            self._yara_stack.setCurrentIndex(0)
+        else:
+            self._yara_stack.setCurrentIndex(1)
 
     def _sync_sni_fakenet_table(
         self,
@@ -3082,6 +3428,7 @@ class VoidBoxMainWindow(QMainWindow):
                 if col == 0:
                     item.setForeground(QColor("#7dd3fc"))
                 self.sni_fakenet_table.setItem(row, col, item)
+        self._sni_stack.setCurrentIndex(1 if self.sni_fakenet_table.rowCount() > 0 else 0)
 
     def _sync_quarantine_table(self, quarantined_files: list[dict[str, Any]]) -> None:
         sig = tuple(
@@ -3107,6 +3454,7 @@ class VoidBoxMainWindow(QMainWindow):
                     item.setData(Qt.UserRole, str(qf.get("quarantine_path") or ""))
                     item.setForeground(QColor("#fcd34d"))
                 self.quarantine_table.setItem(row, col, item)
+        self._quarantine_stack.setCurrentIndex(1 if self.quarantine_table.rowCount() > 0 else 0)
 
     # --- Clean Shutdown ---
 

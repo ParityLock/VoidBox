@@ -25,10 +25,10 @@ rule VoidBox_PowerShell_DownloadCradle
 rule VoidBox_Process_Injection_APIs
 {
     meta:
-        description = "Detects classic Win32 process hollowing / remote injection API cluster"
+        description = "Detects classic Win32 process hollowing / APC injection API cluster"
         mitre = "T1055"
         mitre_tactic = "Defense Evasion"
-        severity = "CRITICAL"
+        severity = "HIGH"
     strings:
         $a1 = "VirtualAllocEx" ascii wide
         $a2 = "WriteProcessMemory" ascii wide
@@ -37,7 +37,7 @@ rule VoidBox_Process_Injection_APIs
         $a5 = "QueueUserAPC" ascii wide
         $a6 = "SetThreadContext" ascii wide
     condition:
-        3 of ($a*)
+        ($a1 and $a2 and ($a4 or ($a3 and ($a5 or $a6))))
 }
 
 rule VoidBox_Infostealer_Browser_Targets

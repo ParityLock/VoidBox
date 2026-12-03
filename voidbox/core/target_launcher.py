@@ -89,8 +89,6 @@ _ANTI_VM_SANDBOX_MARKERS = (
     "Red Hat VirtIO",
     "cuckoomon",
     "CheckRemoteDebuggerPresent",
-    "NtQuerySystemInformation",
-    "NtSetInformationThread",
     "VMProtect",
     "Themida",
 )

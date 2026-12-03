@@ -118,7 +118,6 @@ SUSPICIOUS_API_RE = re.compile(
 SUSPICIOUS_API_CANONICAL = {api.lower(): api for api in SUSPICIOUS_APIS}
 
 EVASION_INDICATORS = (
-    "WDAGUtilityAccount",
     "VBoxService",
     "VBoxGuest",
     "vmtoolsd",

@@ -159,11 +159,11 @@ class VerdictBanner(QFrame):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(10, 5, 10, 5)
+        root.setSpacing(4)
 
         top_row = QHBoxLayout()
-        top_row.setSpacing(10)
+        top_row.setSpacing(8)
 
         badge_font = QFont("Consolas", 9, QFont.DemiBold)
 
@@ -245,11 +245,24 @@ class VerdictBanner(QFrame):
         self.reason_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.reason_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         self.reason_label.setToolTip("Why the current verdict was reached")
-        reason_font = QFont("Segoe UI", 10, QFont.DemiBold)
+        reason_font = QFont("Segoe UI", 9, QFont.DemiBold)
         self.reason_label.setFont(reason_font)
 
+        self.evidence_label = QLabel("")
+        self.evidence_label.setFont(QFont("Consolas", 8))
+        self.evidence_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.evidence_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        self.evidence_label.setToolTip("Breakdown of actual detections contributing to the verdict")
+        self.evidence_label.setVisible(False)
+
+        reason_row = QHBoxLayout()
+        reason_row.setContentsMargins(0, 0, 0, 0)
+        reason_row.setSpacing(10)
+        reason_row.addWidget(self.reason_label, 1)
+        reason_row.addWidget(self.evidence_label)
+
         root.addLayout(top_row)
-        root.addWidget(self.reason_label)
+        root.addLayout(reason_row)
 
         self._last_state: Optional[dict[str, Any]] = None
         self.update_state(
@@ -279,6 +292,7 @@ class VerdictBanner(QFrame):
         frozen: bool = False,
         fake_net_active: bool = False,
         fake_net_fooled: int = 0,
+        evidence_summary: str = "",
     ) -> None:
         self._last_state = {
             "verdict": verdict,
@@ -291,6 +305,7 @@ class VerdictBanner(QFrame):
             "frozen": frozen,
             "fake_net_active": fake_net_active,
             "fake_net_fooled": fake_net_fooled,
+            "evidence_summary": evidence_summary,
         }
         v_status = _coerce_verdict(verdict)
         bg_hex, border_hex, text_hex = VERDICT_COLORS.get(
@@ -364,6 +379,14 @@ class VerdictBanner(QFrame):
         clean_reason = reason.strip() if reason else f"Verdict status: {v_status.value}"
         self.reason_label.setText(clean_reason)
         self.reason_label.setStyleSheet(f"color: {text_hex};")
+
+        ev_txt = (evidence_summary or "").strip()
+        if ev_txt:
+            self.evidence_label.setText(ev_txt)
+            self.evidence_label.setStyleSheet(f"color: {PALETTE.get('muted', '#9ca3af')};")
+            self.evidence_label.setVisible(True)
+        else:
+            self.evidence_label.setVisible(False)
 
 
 def _fallback_deobfuscate_winr(command: str) -> dict[str, Any]:

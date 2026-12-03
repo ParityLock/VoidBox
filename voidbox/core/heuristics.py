@@ -716,8 +716,13 @@ class HeuristicEngine:
     def evaluate_metadata(self, meta: TargetMetadata) -> None:
         to_emit: list[dict] = []
         with self._lock:
+            self._target_name_lower = (meta.display_name or "").strip().lower()
+            self._target_path_lower = (meta.path or "").strip().lower()
+            self._target_is_signed_unpacked = False
             if meta.pe_info and meta.pe_info.get("is_pe"):
                 pe = meta.pe_info
+                is_signed_unpacked = bool(pe.get("has_authenticode_sig")) and not bool(pe.get("packed_warning"))
+                self._target_is_signed_unpacked = is_signed_unpacked
                 if pe.get("packed_warning"):
                     self._record_rule_locked(
                         "SUSP_PACKED_HIGH_ENTROPY",
@@ -748,7 +753,8 @@ class HeuristicEngine:
                     "red hat virtio",
                     "cuckoomon",
                 }
-                if len(anti_vm) >= 2 or any(m.lower() in explicit_vm for m in anti_vm):
+                has_explicit_vm = any(m.lower() in explicit_vm for m in anti_vm)
+                if has_explicit_vm or (not is_signed_unpacked and len(anti_vm) >= 2):
                     self._record_rule_locked(
                         "SUSP_EVASION_SLEEP_OR_VM",
                         evidence=f"Static Anti-VM/Sandbox indicators in PE: {', '.join(anti_vm[:6])} (may evade Sandbox)",
@@ -756,7 +762,7 @@ class HeuristicEngine:
                         pid=None,
                         emit_queue=to_emit,
                     )
-                if pe.get("has_authenticode_sig") and not pe.get("packed_warning"):
+                if is_signed_unpacked:
                     self._record_rule_locked(
                         "GOOD_SIGNED_UNPACKED_PE",
                         evidence=f"Signed {pe.get('machine', 'PE')} binary (max entropy {pe.get('max_entropy', 0.0):.2f})",
@@ -1146,7 +1152,15 @@ class HeuristicEngine:
                 emit_queue=emit_queue,
             )
 
-        if any(
+        target_is_browser = getattr(self, "_target_name_lower", "") in {
+            "msedge.exe",
+            "chrome.exe",
+            "firefox.exe",
+            "brave.exe",
+            "opera.exe",
+            "vivaldi.exe",
+        }
+        if not target_is_browser and any(
             frag in path_lower
             for frag in (
                 "\\google\\chrome\\user data\\",
@@ -1166,7 +1180,8 @@ class HeuristicEngine:
                 emit_queue=emit_queue,
             )
 
-        if is_write_op and "DELET" not in action_up:
+        is_browser_crx_temp = "\\scoped_dir" in path_lower or "\\crx_install\\" in path_lower
+        if is_write_op and "DELET" not in action_up and not is_browser_crx_temp:
             if any(frag in path_lower for frag in _STAGING_DIR_FRAGMENTS) and any(
                 path_lower.endswith(ext) for ext in _EXEC_SCRIPT_EXTS
             ):
@@ -1203,19 +1218,55 @@ class HeuristicEngine:
                     path_lower.endswith(".tmp")
                     or "\\importer_0_" in path_lower
                     or "\\is-" in path_lower
+                    or "\\scoped_dir" in path_lower
+                    or "\\crx_install\\" in path_lower
                 )
             )
             is_browser_profile_noise = any(
                 frag in path_lower
                 for frag in (
-                    "\\microsoft\\edge\\user data\\",
+                    "\\microsoft\\edge\\",
                     "\\google\\chrome\\user data\\",
                     "\\mozilla\\firefox\\profiles\\",
+                    "\\scoped_dir",
+                    "\\crashpad\\",
+                    "\\code cache\\",
+                    "\\gpucache\\",
+                    "\\shadercache\\",
+                    "\\service worker\\",
+                    "\\indexeddb\\",
+                    "\\local storage\\",
+                    "\\blob_storage\\",
+                    "\\ebwebview\\",
+                    "\\voidbox_reports\\",
                     "\\quick launch\\user pinned\\taskbar\\microsoft edge.lnk",
                     "\\quick launch\\microsoft edge.lnk",
                 )
             )
-            if not is_temp_scratch and not is_browser_profile_noise:
+            is_ransom_ext = any(
+                path_lower.endswith(ext)
+                for ext in (".locked", ".enc", ".encrypted", ".crypt", ".crypted", ".lockbit", ".akira")
+            )
+            is_destructive_op = ("RENAM" in action_up) or ("DELET" in action_up) or is_ransom_ext
+            is_user_doc_dir = any(
+                frag in path_lower
+                for frag in (
+                    "\\desktop\\",
+                    "\\documents\\",
+                    "\\pictures\\",
+                    "\\downloads\\",
+                    "\\music\\",
+                    "\\videos\\",
+                    "\\sandboxshare\\",
+                )
+            )
+            # Creating normal app cache/temp files inside AppData\Local is not ransomware unless renaming/deleting/encrypting
+            is_benign_appdata_create = (
+                ("\\appdata\\local\\" in path_lower or "\\appdata\\roaming\\" in path_lower)
+                and not is_user_doc_dir
+                and not is_destructive_op
+            )
+            if not is_temp_scratch and not is_browser_profile_noise and not is_benign_appdata_create:
                 self._recent_file_ops.append((elapsed_ms, path_lower))
                 cutoff = elapsed_ms - 4000.0
                 while self._recent_file_ops and self._recent_file_ops[0][0] < cutoff:
@@ -1337,10 +1388,19 @@ class HeuristicEngine:
     ) -> None:
         if (event.action or "").upper() == "YARA_MATCH":
             y_sev = str(details.get("severity") or event.severity.value).upper()
-            rule_id = "DANG_YARA_MATCH" if y_sev in ("HIGH", "CRITICAL") else "SUSP_YARA_MATCH"
             y_name = str(details.get("rule_name") or "unknown")
             y_src = str(details.get("source_type") or "file")
             y_mitre = str(details.get("mitre_id") or "")
+            # Do not flag signed, unpacked binaries solely on generic Win32 API cluster YARA rules
+            target_low = (event.target or "").strip().lower()
+            if (
+                getattr(self, "_target_is_signed_unpacked", False)
+                and y_name == "VoidBox_Process_Injection_APIs"
+                and target_low
+                and target_low == getattr(self, "_target_path_lower", "")
+            ):
+                return
+            rule_id = "DANG_YARA_MATCH" if y_sev in ("HIGH", "CRITICAL") else "SUSP_YARA_MATCH"
             ev_txt = f"YARA[{y_src}] {y_name} ({y_mitre or 'signature'}) on {event.target}"
             self._record_rule_locked(
                 rule_id,

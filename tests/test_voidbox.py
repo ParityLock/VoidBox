@@ -1697,6 +1697,113 @@ rule Unsupported_PE_Module_FailClosed {
             win.close()
             app.processEvents()
 
+    def test_v153_signed_browser_no_fp_and_wireshark_network_and_pro_tabs(self) -> None:
+        """Signed browser cache writes stay Score 0; Wireshark Network stitches SNI; Pro tabs toggle cleanly."""
+        from PyQt5.QtWidgets import QApplication
+        from voidbox.core.controller import AnalysisController
+        from voidbox.core.event_bus import EventBus
+        from voidbox.core.heuristics import HeuristicEngine
+        from voidbox.core.models import (
+            EventCategory,
+            NetworkConnInfo,
+            Severity,
+            TargetMetadata,
+            TargetMode,
+            TelemetryEvent,
+        )
+        from voidbox.gui.main_window import VoidBoxMainWindow
+
+        bus = EventBus()
+        eng = HeuristicEngine(bus)
+        meta = TargetMetadata(
+            mode=TargetMode.FILE,
+            display_name="msedge.exe",
+            path=r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            pe_info={
+                "is_pe": True,
+                "machine": "x64",
+                "has_authenticode_sig": True,
+                "packed_warning": False,
+                "max_entropy": 6.4,
+                "anti_vm_indicators": [],
+                "suspicious_apis": ["VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread"],
+            },
+        )
+        eng.evaluate_metadata(meta)
+        eng.evaluate_event(
+            TelemetryEvent(
+                event_id=1,
+                timestamp_iso="2026-12-04T00:00:01Z",
+                elapsed_ms=50.0,
+                category=EventCategory.MEMORY,
+                severity=Severity.HIGH,
+                action="YARA_MATCH",
+                target=meta.path,
+                summary="YARA generic API cluster",
+                details={"rule_name": "VoidBox_Process_Injection_APIs", "severity": "HIGH", "source_type": "file"},
+            )
+        )
+        for i in range(20):
+            p = rf"C:\Users\WDAGUtilityAccount\AppData\Local\Temp\scoped_dir1234\CRX_INSTALL\chunk_{i}.js"
+            eng.evaluate_event(
+                TelemetryEvent(
+                    event_id=10 + i,
+                    timestamp_iso="2026-12-04T00:00:02Z",
+                    elapsed_ms=100.0 + i * 5.0,
+                    category=EventCategory.FILE,
+                    severity=Severity.INFO,
+                    action="FILE_CREATED",
+                    target=p,
+                    summary="Created browser extension chunk",
+                    details={"path": p},
+                )
+            )
+        self.assertEqual(eng.get_score(), 0)
+
+        app = QApplication.instance() or QApplication([])
+        win = VoidBoxMainWindow(AnalysisController())
+        try:
+            # Verify Simple/Pro preset switching
+            win._apply_tab_preset(pro=False)
+            vis_simple = [
+                win.telemetry_tabs.tabText(i)
+                for i in range(win.telemetry_tabs.count())
+                if win.telemetry_tabs.isTabVisible(i)
+            ]
+            self.assertEqual(vis_simple, ["Timeline", "Behavior Map", "Processes", "Network"])
+
+            win._apply_tab_preset(pro=True)
+            vis_pro = [
+                i for i in range(win.telemetry_tabs.count()) if win.telemetry_tabs.isTabVisible(i)
+            ]
+            self.assertEqual(len(vis_pro), 8)
+            win._apply_tab_preset(pro=False)
+
+            # Verify Wireshark-style Network stream enriches TCP connection with TLS SNI hostname
+            conns = [
+                NetworkConnInfo(
+                    key="100:TCP:10.0.0.2:50000->92.123.189.99:443",
+                    pid=100,
+                    process_name="msedge.exe",
+                    protocol="TCP",
+                    local_ip="10.0.0.2",
+                    local_port=50000,
+                    remote_ip="92.123.189.99",
+                    remote_port=443,
+                    domain="",
+                    state="ESTABLISHED",
+                    first_seen_ms=120.0,
+                )
+            ]
+            sni = [{"protocol": "TLS", "sni": "www.bing.com", "remote_ip": "92.123.189.99", "remote_port": 443}]
+            win._sync_network_stream(conns, [], sni, [])
+            self.assertEqual(win._net_stack.currentIndex(), 1)
+            self.assertEqual(win.connections_table.rowCount(), 2)
+            self.assertEqual(win.connections_table.item(0, 5).text(), "www.bing.com")
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,19 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.3] - 2026-12-04
+
+### Added & Improved
+- **Beginner-Friendly 4-Tab Default & Pro Tab Toggles (`Settings -> Panels / Tabs`)**: Starts cleanly with 4 core tabs (**`Timeline`**, **`Behavior Map`**, **`Processes`**, **`Network`**); Pro tabs (**`Detections`**, **`Files & Reg`**, **`Memory`**, **`Diff & Sandbox`**) can be toggled individually via checkboxes (or in one click via `Show All Pro Tabs`) and persist across restarts.
+- **Wireshark-Style Unified `Network` Tab**: Replaced split tables with a single full-height live traffic stream (`Time | Proto | PID / Process | Source | Destination | Domain / SNI / Host | State / Info | Status`) merging TCP/UDP connections (auto-enriched with TLS SNI and DNS hostnames), TLS/HTTP captures, DNS queries, and FakeNet intercepts with protocol color coding, protocol/substring filtering, and one-click `Block IP` / `Unblock IP` / `Open PCAP`.
+- **Compact Top Control Deck & Verdict Evidence Breakdown**: Compressed `Target & Launch`, `Active Protection`, `Quick Actions`, and `Verdict Banner` so telemetry tabs receive ~75% of window height; added a live evidence summary (`N heuristic(s) | M YARA | K dropped | P net`) inside the Verdict Banner and informative empty states across all tabs.
+
+### Fixed
+- **Signed Browser / Legitimate App False Positives (Microsoft Edge / Chromium)**:
+  - Removed generic Win32 APIs (`NtQuerySystemInformation`, `NtSetInformationThread`) from static Anti-VM indicators and `WDAGUtilityAccount` from memory evasion strings (which naturally appears in every Sandbox process's `%USERPROFILE%`).
+  - Tightened `VoidBox_Process_Injection_APIs` YARA rule and suppressed generic API-cluster YARA alerts on Authenticode-signed, unpacked targets.
+  - Hardened `DANG_RANSOMWARE_BURST`, `SUSP_TEMP_EXEC_DROP`, `DANG_CREDENTIAL_LSASS_BROWSER`, and `rules/allowlist.json` so browser profile/extension caches (`scoped_dir`, `CRX_INSTALL`, `Code Cache`, `Edge/Chrome User Data`) and non-destructive `AppData` writes no longer trigger false ransomware verdicts.
+
 ## [1.5.2] - 2026-12-03
 
 ### Fixed (Hotfix Stability Update)
