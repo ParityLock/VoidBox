@@ -223,6 +223,8 @@ class VoidBoxMainWindow(QMainWindow):
         self._was_running_poll: bool = False
         self._map_poll_ticks: int = 0
         self._vt_windows: list[Any] = []
+        self._stop_in_progress: bool = False
+        self._dump_in_progress: bool = False
 
         self._build_ui()
         self._connect_signals()
@@ -236,8 +238,6 @@ class VoidBoxMainWindow(QMainWindow):
         self._update_check_done.connect(self._on_update_check_done)
         self._stop_done.connect(self._on_stop_finished)
         self._dump_done.connect(self._on_dump_finished)
-        self._stop_in_progress: bool = False
-        self._dump_in_progress: bool = False
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and self._load_ui_bool("check_updates_on_startup", True):
             QTimer.singleShot(1500, lambda: self._start_update_check(manual=False))
 
@@ -1882,18 +1882,19 @@ class VoidBoxMainWindow(QMainWindow):
             ext_btn.clicked.connect(lambda _checked=False, s=ext_secs: self._on_extend_timeout_clicked(s))
 
     def _update_control_buttons(self, running: bool, frozen: bool, has_timeout: bool = False) -> None:
-        state = (bool(running), bool(frozen), bool(has_timeout))
+        stopping = bool(self._stop_in_progress)
+        state = (bool(running), bool(frozen), bool(has_timeout), stopping)
         if self._last_running_state == state:
             return
         self._last_running_state = state
 
-        self.btn_start.setEnabled(not running)
-        self.btn_freeze.setEnabled(running and not frozen)
-        self.btn_resume.setEnabled(running and frozen)
-        self.btn_force_kill.setEnabled(running)
-        self.btn_stop_export.setEnabled(running)
-        self.timeout_combo.setEnabled(not running)
-        can_extend = running and has_timeout
+        self.btn_start.setEnabled(not running and not stopping)
+        self.btn_freeze.setEnabled(running and not frozen and not stopping)
+        self.btn_resume.setEnabled(running and frozen and not stopping)
+        self.btn_force_kill.setEnabled(running and not stopping)
+        self.btn_stop_export.setEnabled(running and not stopping)
+        self.timeout_combo.setEnabled(not running and not stopping)
+        can_extend = running and has_timeout and not stopping
         for ext_btn, _ in self.extend_timeout_buttons:
             ext_btn.setEnabled(can_extend)
 
@@ -2114,6 +2115,8 @@ class VoidBoxMainWindow(QMainWindow):
         if self._stop_in_progress:
             return
         self._stop_in_progress = True
+        self._last_running_state = None
+        self.btn_start.setEnabled(False)
         self.btn_stop_export.setEnabled(False)
         self.btn_freeze.setEnabled(False)
         self.btn_resume.setEnabled(False)

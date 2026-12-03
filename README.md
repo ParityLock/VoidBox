@@ -198,11 +198,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.5.1-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.5.2-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.5.1-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.5.2-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests

@@ -2,6 +2,13 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.2] - 2026-12-03
+
+### Fixed (Hotfix Stability Update)
+- **Standalone Launcher (`setup_and_launch_sandbox.bat`)**: Fixed PowerShell quoting inside `cmd.exe` that prevented `Sandbox_Runner.wsb` generation in the `v1.5.1` release bundle; verified with spaces, parentheses, `&`, and Cyrillic paths.
+- **Async `Stop & Export` Button State (`voidbox/gui/main_window.py`)**: Prevented `_on_poll_tick()` from re-enabling `Start Analysis` before the background report export finishes, and moved `_stop_in_progress` / `_dump_in_progress` initialization ahead of initial button setup.
+- **GitHub Release Notes (`.github/workflows/release.yml`)**: Restored concise auto-generated GitHub Release notes (full technical breakdown remains in `CHANGELOG.md`).
+
 ## [1.5.1] - 2026-12-03
 
 ### Added
