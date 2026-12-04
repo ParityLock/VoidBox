@@ -929,12 +929,24 @@ def _hex_to_win32_colorref(hex_color: str) -> int:
 
 
 def apply_windows_titlebar_theme(widget: Any, theme_name: str | None = None) -> None:
-    """Apply Windows 10/11 DWM immersive dark mode & exact caption color to a Qt top-level window."""
+    """Apply Windows 10/11 DWM immersive dark mode & exact caption color to a visible Qt top-level window."""
     if os.name != "nt" or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
         return
     if widget is None or not hasattr(widget, "winId"):
         return
     try:
+        from PyQt5.QtCore import Qt
+
+        # Never force native HWND creation on hidden/uncreated widgets, menus, tooltips, or combo popups
+        # (forcing winId() prematurely on a QDialog or popup can break Win32 modal activation / click routing).
+        if not widget.isWindow() or not widget.isVisible():
+            return
+        wtype = widget.windowFlags() & Qt.WindowType_Mask
+        if wtype in (Qt.Popup, Qt.ToolTip, Qt.SplashScreen, Qt.SubWindow):
+            return
+        if not widget.testAttribute(Qt.WA_WState_Created):
+            return
+
         import ctypes
         from ctypes import wintypes
 

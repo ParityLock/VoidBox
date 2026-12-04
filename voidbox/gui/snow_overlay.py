@@ -262,7 +262,7 @@ class _SnowLedge:
 class SnowOverlayWidget(QWidget):
     """Click-through interactive snowfall overlay with gentle mouse wind, full-mound avalanches, and optional RMB black hole."""
 
-    SLOW_AMBIENT_FLAKES = 28
+    SLOW_AMBIENT_FLAKES = 46
     FAST_AMBIENT_FLAKES = 92
     MAX_TOTAL_FLAKES = 240
 
@@ -343,10 +343,10 @@ class SnowOverlayWidget(QWidget):
         return self.FAST_AMBIENT_FLAKES if self._faster_snow else self.SLOW_AMBIENT_FLAKES
 
     def _speed_mult(self) -> float:
-        return 1.15 if self._faster_snow else 0.16
+        return 1.15 if self._faster_snow else 0.44
 
     def _deposit_mult(self) -> float:
-        return 1.10 if self._faster_snow else 0.35
+        return 1.10 if self._faster_snow else 0.68
 
     def set_frostbite_widget(self, widget: Optional[QWidget]) -> None:
         """Attach a hero button (e.g. Start Analysis) to receive crystalline frostbite edges while snow is active."""
@@ -356,7 +356,7 @@ class SnowOverlayWidget(QWidget):
 
     @staticmethod
     def _build_frost_pixmap(w: int, h: int, light_mode: bool) -> QPixmap:
-        """Generate a deterministic crystalline frostbite overlay concentrated on the left/right edges & corners."""
+        """Generate subtle crystalline frostbite strictly on the top-right and bottom-left corners."""
         pix = QPixmap(w, h)
         pix.fill(Qt.transparent)
         p = QPainter(pix)
@@ -366,102 +366,66 @@ class SnowOverlayWidget(QWidget):
         clip.addRoundedRect(QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0)), 6.0, 6.0)
         p.setClipPath(clip)
 
-        # Colors tuned so frost gleams on both dark/OLED blue button and light theme
         if light_mode:
             mist_rgb = (240, 249, 255)
             vein_rgb = (255, 255, 255)
-            rim_rgb = (224, 242, 254)
         else:
-            mist_rgb = (218, 242, 255)
+            mist_rgb = (214, 240, 255)
             vein_rgb = (242, 250, 255)
-            rim_rgb = (210, 238, 255)
 
-        side_span = max(24.0, min(float(w) * 0.36, 68.0))
+        # Compact corner span so the frost never encroaches on the centered button label
+        corner_r = max(14.0, min(float(w) * 0.21, 28.0))
 
-        # 1. Soft frosty mist gradients hugging the left and right edges (center stays clean & readable)
-        left_grad = QLinearGradient(0.0, 0.0, side_span, 0.0)
-        left_grad.setColorAt(0.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 95))
-        left_grad.setColorAt(0.45, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 38))
-        left_grad.setColorAt(1.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 0))
+        # 1. Soft icy corner glow strictly at top-right and bottom-left
         p.setPen(Qt.NoPen)
-        p.setBrush(left_grad)
-        p.drawRect(QRectF(0.0, 0.0, side_span, float(h)))
-
-        right_grad = QLinearGradient(float(w), 0.0, float(w) - side_span, 0.0)
-        right_grad.setColorAt(0.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 95))
-        right_grad.setColorAt(0.45, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 38))
-        right_grad.setColorAt(1.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 0))
-        p.setBrush(right_grad)
-        p.drawRect(QRectF(float(w) - side_span, 0.0, side_span, float(h)))
-
-        # Extra corner radial frost pockets
-        for cx, cy in ((0.0, 0.0), (0.0, float(h)), (float(w), 0.0), (float(w), float(h))):
-            cg = QRadialGradient(QPointF(cx, cy), side_span * 0.78)
-            cg.setColorAt(0.0, QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], 110))
-            cg.setColorAt(0.55, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 34))
+        for cx, cy in ((float(w), 0.0), (0.0, float(h))):
+            cg = QRadialGradient(QPointF(cx, cy), corner_r)
+            cg.setColorAt(0.0, QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], 95))
+            cg.setColorAt(0.48, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 32))
             cg.setColorAt(1.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 0))
             p.setBrush(cg)
-            p.drawRect(QRectF(0.0, 0.0, float(w), float(h)))
+            p.drawEllipse(QPointF(cx, cy), corner_r, corner_r)
 
-        # 2. Dendritic crystalline ice veins growing inward from left & right sides
+        # 2. Delicate short dendritic ice veins from top-right and bottom-left corners only
         rng = random.Random(1552026)
 
         def _draw_branch(x0: float, y0: float, angle: float, length: float, depth: int, alpha: int) -> None:
-            if depth <= 0 or length < 3.0 or alpha < 18:
+            if depth <= 0 or length < 2.2 or alpha < 18:
                 return
             x1 = x0 + math.cos(angle) * length
             y1 = y0 + math.sin(angle) * length
-            p.setPen(QPen(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], alpha), 0.65 if depth >= 2 else 0.45))
+            p.setPen(QPen(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], alpha), 0.6 if depth >= 2 else 0.42))
             p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
-            # Fork into 2-3 fine crystalline twigs
             for sign in (-1.0, 1.0):
-                if rng.random() < 0.82:
-                    sub_ang = angle + sign * rng.uniform(0.38, 0.82)
-                    _draw_branch(x1, y1, sub_ang, length * rng.uniform(0.52, 0.72), depth - 1, int(alpha * 0.72))
-            if depth >= 2 and rng.random() < 0.55:
-                mid_x = (x0 + x1) * 0.5
-                mid_y = (y0 + y1) * 0.5
-                twig_ang = angle + rng.choice((-1.0, 1.0)) * rng.uniform(0.55, 0.95)
-                _draw_branch(mid_x, mid_y, twig_ang, length * 0.48, depth - 2, int(alpha * 0.65))
+                if rng.random() < 0.78:
+                    sub_ang = angle + sign * rng.uniform(0.40, 0.85)
+                    _draw_branch(x1, y1, sub_ang, length * rng.uniform(0.50, 0.68), depth - 1, int(alpha * 0.68))
 
-        for side in (0, 1):
-            base_x = 0.5 if side == 0 else float(w) - 0.5
-            dir_x = 1.0 if side == 0 else -1.0
-            # Corner roots + mid-edge roots
-            roots = [
-                (base_x, 1.5, 0.48 if side == 0 else math.pi - 0.48, side_span * 0.42),
-                (base_x, float(h) - 1.5, -0.48 if side == 0 else math.pi + 0.48, side_span * 0.42),
-                (base_x, float(h) * 0.34, 0.14 if side == 0 else math.pi - 0.14, side_span * 0.34),
-                (base_x, float(h) * 0.68, -0.14 if side == 0 else math.pi + 0.14, side_span * 0.34),
-                (base_x + dir_x * (side_span * 0.28), 0.5, 1.12 if side == 0 else math.pi - 1.12, float(h) * 0.36),
-                (base_x + dir_x * (side_span * 0.28), float(h) - 0.5, -1.12 if side == 0 else math.pi + 1.12, float(h) * 0.36),
-            ]
-            for rx, ry, rang, rlen in roots:
-                _draw_branch(rx, ry, rang, rlen, depth=3, alpha=145)
+        roots = [
+            # Top-right corner
+            (float(w) - 0.5, 0.5, math.pi * 0.78, corner_r * 0.36),
+            (float(w) - corner_r * 0.30, 0.5, math.pi * 0.62, corner_r * 0.28),
+            (float(w) - 0.5, corner_r * 0.30, math.pi * 0.90, corner_r * 0.26),
+            # Bottom-left corner
+            (0.5, float(h) - 0.5, -math.pi * 0.22, corner_r * 0.36),
+            (corner_r * 0.30, float(h) - 0.5, -math.pi * 0.38, corner_r * 0.28),
+            (0.5, float(h) - corner_r * 0.30, -math.pi * 0.10, corner_r * 0.26),
+        ]
+        for rx, ry, rang, rlen in roots:
+            _draw_branch(rx, ry, rang, rlen, depth=2, alpha=130)
 
-        # 3. Fine hoarfrost crystal speckles densely clustered at the sides & fading inward
+        # 3. Sparse fine hoarfrost crystal dots clustered strictly in those 2 corners
         p.setPen(Qt.NoPen)
-        for side in (0, 1):
-            for _ in range(58):
-                # Quadratic bias toward the outer edge
-                t = rng.random() ** 2.1
-                px = (t * side_span) if side == 0 else (float(w) - t * side_span)
-                py = rng.uniform(1.0, max(2.0, float(h) - 1.0))
-                rad = rng.uniform(0.45, 1.25) * (1.0 - 0.35 * t)
-                al = int(rng.randint(85, 210) * (1.0 - 0.72 * t))
+        for cx, cy, dx_sign, dy_sign in ((float(w), 0.0, -1.0, 1.0), (0.0, float(h), 1.0, -1.0)):
+            for _ in range(22):
+                dist_f = (rng.random() ** 1.9) * corner_r * 0.92
+                ang = rng.uniform(0.05, math.pi * 0.45)
+                px = cx + dx_sign * math.cos(ang) * dist_f
+                py = cy + dy_sign * math.sin(ang) * dist_f
+                rad = rng.uniform(0.45, 1.05) * (1.0 - 0.35 * (dist_f / corner_r))
+                al = int(rng.randint(75, 185) * (1.0 - 0.75 * (dist_f / corner_r)))
                 p.setBrush(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], max(15, al)))
                 p.drawEllipse(QPointF(px, py), rad, rad)
-
-        # 4. Crisp icy rim highlight along left/right rounded border
-        p.setBrush(Qt.NoBrush)
-        rim_grad = QLinearGradient(0.0, 0.0, float(w), 0.0)
-        rim_grad.setColorAt(0.0, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 185))
-        rim_grad.setColorAt(0.24, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 70))
-        rim_grad.setColorAt(0.50, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 15))
-        rim_grad.setColorAt(0.76, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 70))
-        rim_grad.setColorAt(1.0, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 185))
-        p.setPen(QPen(rim_grad, 1.2))
-        p.drawRoundedRect(QRectF(0.8, 0.8, max(1.0, w - 1.6), max(1.0, h - 1.6)), 5.8, 5.8)
 
         p.end()
         return pix
@@ -951,7 +915,7 @@ class SnowOverlayWidget(QWidget):
                         b_idx = ledge.bin_index(f.x)
                         surface_y = ledge.y - ledge.heights[b_idx]
                         if prev_y <= surface_y + 2.0 and f.y >= surface_y - 1.0:
-                            stick_prob = 0.46 if self._faster_snow else 0.30
+                            stick_prob = 0.48 if self._faster_snow else 0.42
                             if random.random() < stick_prob:
                                 spawns = ledge.deposit(f.x, amount=(0.95 + f.radius * 0.25) * self._deposit_mult())
                                 if spawns:

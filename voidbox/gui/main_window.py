@@ -823,10 +823,6 @@ class VoidBoxMainWindow(QMainWindow):
         )
 
         settings_menu.addSeparator()
-        act_quick_setup = settings_menu.addAction("Quick Settings...")
-        act_quick_setup.setStatusTip("Open the Quick Settings dialog for Theme, Winter Snowfall, Tabs, and Timeout")
-        act_quick_setup.triggered.connect(lambda: self._open_quick_setup_dialog(first_run=False))
-
         act_ctx = settings_menu.addAction("Explorer Context Menu...")
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
         act_ctx.triggered.connect(self._on_context_menu_setup_clicked)
@@ -1613,7 +1609,7 @@ class VoidBoxMainWindow(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("VoidBox -- Quick Settings")
         dlg.setMinimumWidth(420)
-        apply_windows_titlebar_theme(dlg)
+        QTimer.singleShot(0, lambda: apply_windows_titlebar_theme(dlg))
 
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -1691,6 +1687,9 @@ class VoidBoxMainWindow(QMainWindow):
             self._apply_tab_preset(pro=chk_pro_tabs.isChecked())
             self.act_always_unlimited.setChecked(chk_unlim.isChecked())
             self.act_auto_update_check.setChecked(chk_updates.isChecked())
+        dlg.deleteLater()
+        self.activateWindow()
+        self.raise_()
 
     def _show_winter_theme_hint(self) -> None:
         if not self.act_winter_snowfall.isChecked():
