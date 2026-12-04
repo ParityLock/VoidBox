@@ -64,11 +64,13 @@ from voidbox.core.models import (
 )
 from voidbox.core.paths import get_app_dir, get_meipass_dir, get_writable_data_dir
 from voidbox.gui.graph_view import BehaviorMapWidget
+from voidbox.gui.snow_overlay import SnowOverlayWidget, SpeechBubbleHint, is_winter_season
 from voidbox.gui.theme import (
     SEVERITY_COLORS,
     THEME_LABELS,
     VERDICT_COLORS,
     apply_theme,
+    apply_windows_titlebar_theme,
     get_active_qss,
     get_active_theme,
     save_theme_preference,
@@ -229,6 +231,20 @@ class VoidBoxMainWindow(QMainWindow):
         self._net_cache: tuple[list[NetworkConnInfo], list[DnsQueryInfo], list[dict[str, Any]], list[dict[str, Any]]] = ([], [], [], [])
 
         self._build_ui()
+        self._install_delayed_splitter_hover()
+        self._blackhole_hint_bubble = SpeechBubbleHint(self)
+        self.snow_overlay = SnowOverlayWidget(
+            self,
+            self._get_snow_ledges,
+            on_blackhole_used=self._on_blackhole_used,
+        )
+        self.snow_overlay.set_light_theme(get_active_theme() == "light")
+        self.snow_overlay.set_frostbite_widget(self.btn_start)
+        self.snow_overlay.set_faster_snow(self.act_faster_snow.isChecked())
+        self.snow_overlay.set_mouse_wind_enabled(self.act_mouse_wind.isChecked())
+        self.snow_overlay.set_blackhole_enabled(self.act_blackhole_snow.isChecked())
+        self.snow_overlay.set_blackhole_ascend(self.act_ascend_blackhole.isChecked())
+        self.snow_overlay.set_snow_enabled(self.act_winter_snowfall.isChecked())
         self._connect_signals()
         self._update_control_buttons(running=False, frozen=False)
 
@@ -385,6 +401,9 @@ class VoidBoxMainWindow(QMainWindow):
             idx = self.telemetry_tabs.addTab(page, title)
             self.telemetry_tabs.setTabToolTip(idx, tip)
         self.telemetry_tabs.currentChanged.connect(self._on_telemetry_tab_changed)
+        self.target_mode_tabs.currentChanged.connect(
+            lambda _idx: self.snow_overlay.refresh_ledges_now() if hasattr(self, "snow_overlay") else None
+        )
         results_layout.addWidget(self.telemetry_tabs, 1)
 
         self.main_splitter = QSplitter(Qt.Vertical)
@@ -626,6 +645,7 @@ class VoidBoxMainWindow(QMainWindow):
         act_dump.triggered.connect(self._on_dump_memory_clicked)
 
         settings_menu = bar.addMenu("&Settings")
+        self._settings_menu_action = settings_menu.menuAction()
         themes_menu = settings_menu.addMenu("Themes")
         self._theme_action_group = QActionGroup(self)
         self._theme_action_group.setExclusive(True)
@@ -639,6 +659,58 @@ class VoidBoxMainWindow(QMainWindow):
             act.triggered.connect(lambda _checked=False, tid=theme_id: self._on_theme_selected(tid))
             self._theme_action_group.addAction(act)
             self._theme_actions[theme_id] = act
+        themes_menu.addSeparator()
+        self.act_winter_snowfall = themes_menu.addAction("Winter Snowfall")
+        self.act_winter_snowfall.setCheckable(True)
+        snow_default = self._load_ui_bool("winter_snowfall_enabled", is_winter_season())
+        self.act_winter_snowfall.setChecked(snow_default)
+        self.act_winter_snowfall.setStatusTip(
+            "Toggle interactive winter snowfall (auto-enabled Nov 15 - Mar 15 unless turned off)"
+        )
+        self.act_winter_snowfall.toggled.connect(self._on_toggle_winter_snowfall)
+
+        self.act_faster_snow = themes_menu.addAction("Faster Snow")
+        self.act_faster_snow.setCheckable(True)
+        self.act_faster_snow.setChecked(self._load_ui_bool("winter_snowfall_faster", False))
+        self.act_faster_snow.setEnabled(snow_default)
+        self.act_faster_snow.setStatusTip("Increase snowfall speed and flake density (default is calm slow snow)")
+        self.act_faster_snow.toggled.connect(self._on_toggle_faster_snow)
+
+        self.act_mouse_wind = themes_menu.addAction("Mouse Wind")
+        self.act_mouse_wind.setCheckable(True)
+        self.act_mouse_wind.setChecked(self._load_ui_bool("winter_snowfall_mouse_wind", True))
+        self.act_mouse_wind.setEnabled(snow_default)
+        self.act_mouse_wind.setStatusTip("Subtle micro-breeze when your cursor brushes near snowflakes or snow mounds")
+        self.act_mouse_wind.toggled.connect(self._on_toggle_mouse_wind)
+
+        self.act_snow_all_controls = themes_menu.addAction("Accumulate on All Controls")
+        self.act_snow_all_controls.setCheckable(True)
+        self.act_snow_all_controls.setChecked(self._load_ui_bool("winter_snowfall_all_controls", False))
+        self.act_snow_all_controls.setEnabled(snow_default)
+        self.act_snow_all_controls.setStatusTip(
+            "Allow snow mounds to accumulate on every visible button, input field, and combo box"
+        )
+        self.act_snow_all_controls.toggled.connect(self._on_toggle_snow_all_controls)
+
+        self._blackhole_menu = themes_menu.addMenu("RMB Black Hole")
+        self._blackhole_menu.setEnabled(snow_default)
+        self.act_blackhole_snow = self._blackhole_menu.addAction("Enable RMB Black Hole")
+        self.act_blackhole_snow.setCheckable(True)
+        bh_default = self._load_ui_bool("winter_snowfall_blackhole", False)
+        self.act_blackhole_snow.setChecked(bh_default)
+        self.act_blackhole_snow.setStatusTip(
+            "Hold Right Mouse Button to pull snow into a mini black hole and sling it on release"
+        )
+        self.act_blackhole_snow.toggled.connect(self._on_toggle_blackhole_snow)
+
+        self.act_ascend_blackhole = self._blackhole_menu.addAction("Ascend Black Hole")
+        self.act_ascend_blackhole.setCheckable(True)
+        self.act_ascend_blackhole.setChecked(self._load_ui_bool("winter_snowfall_blackhole_ascend", False))
+        self.act_ascend_blackhole.setEnabled(bh_default)
+        self.act_ascend_blackhole.setStatusTip(
+            "Infinite pull range across the entire window, stronger gravity, and omnidirectional snow burst on release"
+        )
+        self.act_ascend_blackhole.toggled.connect(self._on_toggle_ascend_blackhole)
         settings_menu.addSeparator()
         panels_menu = settings_menu.addMenu("Panels / Tabs")
         act_preset_simple = panels_menu.addAction("Simple View (4 Core Tabs)")
@@ -751,6 +823,10 @@ class VoidBoxMainWindow(QMainWindow):
         )
 
         settings_menu.addSeparator()
+        act_quick_setup = settings_menu.addAction("Quick Settings...")
+        act_quick_setup.setStatusTip("Open the Quick Settings dialog for Theme, Winter Snowfall, Tabs, and Timeout")
+        act_quick_setup.triggered.connect(lambda: self._open_quick_setup_dialog(first_run=False))
+
         act_ctx = settings_menu.addAction("Explorer Context Menu...")
         act_ctx.setStatusTip("Configure Windows Explorer right-click options (VirusTotal, Send to Samples)")
         act_ctx.triggered.connect(self._on_context_menu_setup_clicked)
@@ -1389,6 +1465,259 @@ class VoidBoxMainWindow(QMainWindow):
             self.statusBar().showMessage(f"Loaded previous report: {p.name} ({sid})", 6000)
         return True
 
+    def _get_snow_ledges(self) -> list[tuple[QWidget, float]]:
+        if hasattr(self, "act_snow_all_controls") and self.act_snow_all_controls.isChecked():
+            ledges: list[tuple[QWidget, float]] = [(self.verdict_banner, 12.0)]
+            seen_ids: set[int] = {id(self.verdict_banner)}
+            for w in self.findChildren((QPushButton, QLineEdit, QComboBox)):
+                wid = id(w)
+                if wid in seen_ids or not w.isVisible() or not w.isEnabled() or w.width() < 28:
+                    continue
+                seen_ids.add(wid)
+                ledges.append((w, 7.5))
+            return ledges
+        return [
+            (self.verdict_banner, 12.0),
+            (self.btn_start, 8.0),
+            (self.file_path_edit, 7.0),
+            (self.btn_save_report, 7.0),
+            (self.btn_open_logs, 7.0),
+            (self.btn_blacklist, 7.0),
+            (self.btn_rules, 7.0),
+        ]
+
+    def _install_delayed_splitter_hover(self) -> None:
+        """Reveal splitter resize handles only when the cursor rests near them (~260ms)."""
+        from PyQt5.QtCore import QObject
+
+        class _SplitterHoverFilter(QObject):
+            def __init__(self, handle: QWidget) -> None:
+                super().__init__(handle)
+                self._handle = handle
+                self._timer = QTimer(self)
+                self._timer.setSingleShot(True)
+                self._timer.setInterval(260)
+                self._timer.timeout.connect(self._reveal)
+
+            def _set_reveal(self, on: bool) -> None:
+                if bool(self._handle.property("hoverReveal")) == on:
+                    return
+                self._handle.setProperty("hoverReveal", on)
+                style = self._handle.style()
+                if style is not None:
+                    style.unpolish(self._handle)
+                    style.polish(self._handle)
+                self._handle.update()
+
+            def _reveal(self) -> None:
+                self._set_reveal(True)
+
+            def eventFilter(self, obj: object, event: QEvent) -> bool:  # noqa: N802
+                if obj is self._handle and event is not None:
+                    et = event.type()
+                    if et == QEvent.Enter:
+                        self._timer.start()
+                    elif et in (QEvent.Leave, QEvent.MouseButtonRelease):
+                        self._timer.stop()
+                        self._set_reveal(False)
+                    elif et == QEvent.MouseButtonPress:
+                        self._timer.stop()
+                        self._set_reveal(True)
+                return False
+
+        for splitter in self.findChildren(QSplitter):
+            for idx in range(1, splitter.count()):
+                handle = splitter.handle(idx)
+                if handle is not None:
+                    flt = _SplitterHoverFilter(handle)
+                    handle.installEventFilter(flt)
+
+    def _on_toggle_winter_snowfall(self, enabled: bool) -> None:
+        self._save_ui_bool("winter_snowfall_enabled", bool(enabled))
+        self.act_faster_snow.setEnabled(bool(enabled))
+        self.act_mouse_wind.setEnabled(bool(enabled))
+        self.act_snow_all_controls.setEnabled(bool(enabled))
+        self._blackhole_menu.setEnabled(bool(enabled))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_snow_enabled(bool(enabled))
+
+    def _on_toggle_faster_snow(self, faster: bool) -> None:
+        self._save_ui_bool("winter_snowfall_faster", bool(faster))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_faster_snow(bool(faster))
+
+    def _on_toggle_mouse_wind(self, enabled: bool) -> None:
+        self._save_ui_bool("winter_snowfall_mouse_wind", bool(enabled))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_mouse_wind_enabled(bool(enabled))
+
+    def _on_toggle_snow_all_controls(self, enabled: bool) -> None:
+        self._save_ui_bool("winter_snowfall_all_controls", bool(enabled))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.refresh_ledges_now()
+
+    def _on_toggle_blackhole_snow(self, enabled: bool) -> None:
+        self._save_ui_bool("winter_snowfall_blackhole", bool(enabled))
+        self.act_ascend_blackhole.setEnabled(bool(enabled))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_blackhole_enabled(bool(enabled))
+
+    def _on_toggle_ascend_blackhole(self, ascend: bool) -> None:
+        self._save_ui_bool("winter_snowfall_blackhole_ascend", bool(ascend))
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_blackhole_ascend(bool(ascend))
+
+    def _on_blackhole_used(self) -> None:
+        if self._load_ui_bool("blackhole_hint_shown", False):
+            return
+        self._save_ui_bool("blackhole_hint_shown", True)
+        try:
+            bar = self.menuBar()
+            rect = bar.actionGeometry(self._settings_menu_action)
+            anchor_x = bar.x() + rect.center().x()
+            anchor_y = bar.y() + bar.height() + 2
+            self._blackhole_hint_bubble.show_hint(
+                anchor_x,
+                anchor_y,
+                get_active_theme(),
+                "You can disable Black Hole in Settings -> Themes",
+            )
+        except Exception:
+            pass
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_titlebar_theme(self)
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.sync_to_parent()
+        if (
+            not getattr(self, "_startup_dialogs_scheduled", False)
+            and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen"
+        ):
+            self._startup_dialogs_scheduled = True
+            if not self._load_ui_bool("first_run_setup_done", False):
+                QTimer.singleShot(350, lambda: self._open_quick_setup_dialog(first_run=True))
+            elif (
+                hasattr(self, "act_winter_snowfall")
+                and self.act_winter_snowfall.isChecked()
+                and not self._load_ui_bool("snow_theme_hint_shown", False)
+            ):
+                QTimer.singleShot(850, self._show_winter_theme_hint)
+
+    def _open_quick_setup_dialog(self, first_run: bool = False) -> None:
+        """Compact first-run / quick settings dialog (Theme, Tabs, Winter Snowfall, Timeout, Updates)."""
+        if first_run:
+            self._save_ui_bool("first_run_setup_done", True)
+            self._save_ui_bool("snow_theme_hint_shown", True)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("VoidBox -- Quick Settings")
+        dlg.setMinimumWidth(420)
+        apply_windows_titlebar_theme(dlg)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        hdr = QLabel("Welcome to VoidBox -- Quick Settings" if first_run else "VoidBox Quick Settings")
+        hdr.setFont(QFont("Segoe UI", 11, QFont.Bold))
+        lay.addWidget(hdr)
+
+        sub = QLabel("Customize your appearance and defaults. You can change any of these anytime in Settings.")
+        sub.setObjectName("MutedLabel")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(QLabel("Theme:"))
+        cmb_theme = QComboBox()
+        for tid, label in THEME_LABELS.items():
+            cmb_theme.addItem(label, tid)
+        cur_idx = cmb_theme.findData(get_active_theme())
+        if cur_idx >= 0:
+            cmb_theme.setCurrentIndex(cur_idx)
+        cmb_theme.currentIndexChanged.connect(
+            lambda _i: (
+                self._on_theme_selected(str(cmb_theme.currentData() or "dark")),
+                apply_windows_titlebar_theme(dlg, str(cmb_theme.currentData() or "dark")),
+            )
+        )
+        theme_row.addWidget(cmb_theme, 1)
+        lay.addLayout(theme_row)
+
+        chk_snow = QCheckBox("Winter Snowfall (calm snow mounds & avalanches, auto Nov 15 - Mar 15)")
+        chk_snow.setChecked(self.act_winter_snowfall.isChecked())
+        lay.addWidget(chk_snow)
+
+        chk_wind = QCheckBox("Mouse Wind (subtle cursor breeze when brushing snow)")
+        chk_wind.setChecked(self.act_mouse_wind.isChecked())
+        chk_wind.setEnabled(chk_snow.isChecked())
+        chk_snow.toggled.connect(chk_wind.setEnabled)
+        lay.addWidget(chk_wind)
+
+        chk_bh = QCheckBox("Enable RMB Black Hole (hold Right-Click to pull & sling snow)")
+        chk_bh.setChecked(self.act_blackhole_snow.isChecked())
+        chk_bh.setEnabled(chk_snow.isChecked())
+        chk_snow.toggled.connect(chk_bh.setEnabled)
+        lay.addWidget(chk_bh)
+
+        chk_pro_tabs = QCheckBox("Show All Pro Tabs (Detections, Files & Reg, Memory, Diff & Sandbox)")
+        chk_pro_tabs.setChecked(
+            all(self.telemetry_tabs.isTabVisible(i) for i in range(4, self.telemetry_tabs.count()))
+            if hasattr(self.telemetry_tabs, "isTabVisible")
+            else False
+        )
+        lay.addWidget(chk_pro_tabs)
+
+        chk_unlim = QCheckBox("Always Unlimited Session Timeout (stop manually instead of 120s cutoff)")
+        chk_unlim.setChecked(self.act_always_unlimited.isChecked())
+        lay.addWidget(chk_unlim)
+
+        chk_updates = QCheckBox("Check for GitHub Release Updates on Startup (read-only)")
+        chk_updates.setChecked(self.act_auto_update_check.isChecked())
+        lay.addWidget(chk_updates)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_ok = self._make_button("Get Started" if first_run else "Save && Close", "Apply quick settings", "primary")
+        btn_ok.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_ok)
+        lay.addLayout(btn_row)
+
+        if dlg.exec_() == QDialog.Accepted:
+            self.act_winter_snowfall.setChecked(chk_snow.isChecked())
+            self.act_mouse_wind.setChecked(chk_wind.isChecked())
+            self.act_blackhole_snow.setChecked(chk_bh.isChecked())
+            self._apply_tab_preset(pro=chk_pro_tabs.isChecked())
+            self.act_always_unlimited.setChecked(chk_unlim.isChecked())
+            self.act_auto_update_check.setChecked(chk_updates.isChecked())
+
+    def _show_winter_theme_hint(self) -> None:
+        if not self.act_winter_snowfall.isChecked():
+            return
+        if self._load_ui_bool("snow_theme_hint_shown", False):
+            return
+        self._save_ui_bool("snow_theme_hint_shown", True)
+        try:
+            bar = self.menuBar()
+            rect = bar.actionGeometry(self._settings_menu_action)
+            anchor_x = bar.x() + rect.center().x()
+            anchor_y = bar.y() + bar.height() + 2
+            self._blackhole_hint_bubble.show_hint(
+                anchor_x,
+                anchor_y,
+                get_active_theme(),
+                "Winter Snowfall is active -- you can disable it in Settings -> Themes",
+                duration_ms=6000,
+            )
+        except Exception:
+            pass
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.sync_to_parent()
+
     def _on_theme_selected(self, theme_id: str) -> None:
         app = QApplication.instance()
         if app is not None:
@@ -1396,6 +1725,9 @@ class VoidBoxMainWindow(QMainWindow):
         else:
             qss = get_active_qss()
         save_theme_preference(theme_id)
+        apply_windows_titlebar_theme(self, theme_id)
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_light_theme(theme_id == "light")
         self.setStyleSheet(qss)
         self.verdict_banner.refresh_theme()
         if hasattr(self, "behavior_map"):
@@ -1410,6 +1742,8 @@ class VoidBoxMainWindow(QMainWindow):
             self.statusBar().showMessage(f"Theme applied: {THEME_LABELS.get(get_active_theme(), theme_id)}", 4000)
 
     def _on_telemetry_tab_changed(self, index: int) -> None:
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.refresh_ledges_now()
         if hasattr(self, "behavior_map") and self.telemetry_tabs.widget(index) is self.behavior_map:
             self._refresh_behavior_map(live=True)
 
@@ -3533,5 +3867,7 @@ class VoidBoxMainWindow(QMainWindow):
                 except Exception:
                     pass
 
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_snow_enabled(False)
         self._poll_timer.stop()
         event.accept()

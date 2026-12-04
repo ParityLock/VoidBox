@@ -74,7 +74,7 @@ It arms all Win32 monitors and Windows Firewall blocks *before* target execution
 | **Interactive Behavior Graph (`v1.4`)** | Built-in PyQt5 `QGraphicsView` **Behavior Map** tab (with real-time incremental updates and `Reset Zoom`) plus a self-contained, zero-CDN offline **`behavior_graph.html`** report mapping `Target -> Processes -> Files / Registry / Network & TLS SNI / FakeNet / DNS / Clipboard -> YARA / Kill-Switch`. |
 | **Dropped Files Quarantine & Deep PE (`v1.5`)** | Automatically captures dropped executables/scripts as `<name><ext>.quarantine` + `manifest.json` + password-protected `quarantine_infected.zip` (password: `infected`) and runs a pure-Python PE static inspector (sections, Shannon entropy, RWX sections, packer markers, categorized imports). |
 | **Persistence, FakeNet & Protection Rules (`v1.5`)** | Monitors `System32\Tasks` XML jobs (`T1053.005`) and real-time native `wevtapi.dll` Event Log subscriptions (`EvtSubscribe` for WMI `5861` / PowerShell `4104` / Sysmon / Defender); includes opt-in **Simulated Fake Internet (INetSim-Lite)** decoy proxy, **Sandbox Anti-Fingerprint Cloak (VM Only)**, static **Zip-Bomb Pre-Launch Guard**, `SandboxShare` flood guard, and opt-in **Auto-Kill** rules under `Settings -> Protection Rules`. |
-| **Clean Default View & Pro Tabs (`Settings -> Panels / Tabs`)** | Starts with a compact header and 4 core tabs (**`Timeline`**, **`Behavior Map`**, **`Processes`**, **`Network`**) plus a live evidence breakdown in the Verdict Banner and informative empty states. Pro tabs (**`Detections`** [YARA / SNI / FakeNet / Quarantine], **`Files & Reg`**, **`Memory`**, **`Diff & Sandbox`**) can be enabled anytime via checkboxes under **`Settings -> Panels / Tabs`** (saved automatically). Also includes **`File -> Open Previous Report...`**, **`Tools -> Rules & Allowlist Editor...`**, **High-DPI auto-fit** (`100%` / `125%` / `150%`), and a read-only **Update Checker** with embedded `CHANGELOG.md`. |
+| **Clean Default View & Pro Tabs (`Settings -> Panels / Tabs`)** | Starts maximized with a **First-Run Quick Settings** dialog, native Windows 11 DWM dark/OLED titlebar, compact header, and 4 core tabs (**`Timeline`**, **`Behavior Map`**, **`Processes`**, **`Network`**) plus a live evidence breakdown in the Verdict Banner and informative empty states. Pro tabs (**`Detections`**, **`Files & Reg`**, **`Memory`**, **`Diff & Sandbox`**) can be enabled anytime via checkboxes under **`Settings -> Panels / Tabs`**. Includes seasonal **Winter Snowfall** (`Settings -> Themes`, auto Nov 15 - Mar 15 with mouse wind, avalanches, and toggleable RMB Black Hole), **`File -> Open Previous Report...`**, **`Tools -> Rules & Allowlist Editor...`**, **High-DPI auto-fit** (`100%` / `125%` / `150%`), and a read-only **Update Checker** with embedded `CHANGELOG.md`. |
 | **External Rules, Allowlist & Exports** | Loads community rules from [`rules/community_rules.json`](rules/community_rules.json), baseline OS noise exclusions from [`rules/allowlist.json`](rules/allowlist.json), streams `CreateFileW(FILE_SHARE_READ)`-locked `events.jsonl`, and exports **`Analysis_Report.md`**, `report.json`, and `behavior_graph.html` with defanged IOCs (`hxxps://`, `1[.]2[.]3[.]4`). |
 | **Explorer Context Menu & VT Mini-Widget** | Interactive checkbox installer (`install_vt_context_menu.bat` / `--setup-context-menu`) managing 3 file-only right-click actions (`Check in VirusTotal`, `Send to VoidBox Samples`, `Open VirusTotal Upload Page`) for up to 15 files at once. Includes synced **Dark (Legacy)**, **Full Dark (OLED)**, and **Light** themes under `Settings -> Themes`. |
 
@@ -198,11 +198,11 @@ python build_exe.py --no-sign
 - **Reproducible CI builds & Sigstore Provenance:** Official release archives are built exclusively on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS.txt` and GitHub Artifact Attestations (`actions/attest-build-provenance`).
 - **Verify SHA-256 locally:**
   ```powershell
-  Get-FileHash .\VoidBox-v1.5.4-windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\VoidBox-v1.5.5-windows-x64.zip -Algorithm SHA256
   ```
 - **Verify Sigstore attestation (GitHub CLI):**
   ```powershell
-  gh attestation verify .\VoidBox-v1.5.4-windows-x64.zip --repo ParityLock/VoidBox
+  gh attestation verify .\VoidBox-v1.5.5-windows-x64.zip --repo ParityLock/VoidBox
   ```
 
 ## Running Tests

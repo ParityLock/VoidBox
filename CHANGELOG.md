@@ -2,6 +2,15 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.5] - 2026-12-04
+
+### Added & Improved (Winter Season Update)
+- **Interactive Winter Snowfall (`voidbox/gui/snow_overlay.py`, `Settings -> Themes`)**: Click-through physics snowfall overlay automatically enabled during winter season (Nov 15 - Mar 15) with calm slow default snow, frostbitten crystalline edges on `Start Analysis` (dimming cleanly when disabled), localized snow mounds on active UI ledges, full-mound avalanche collapses, subtle toggleable `Mouse Wind`, optional `Faster Snow`, `Accumulate on All Controls`, and opt-in `RMB Black Hole` (off by default, with hidden `Ascend Black Hole` supernova mode and one-time speech-bubble hints).
+- **First-Run Quick Settings Dialog (`Settings -> Quick Settings...`)**: Prompts new users once on first launch to choose their Theme (`Dark Legacy` / `Full Dark OLED` / `Light`), Winter Snowfall, Mouse Wind, RMB Black Hole, Simple vs. Pro tabs, Unlimited Timeout, and Update checks.
+- **Native Windows 10/11 Dark & OLED Titlebar (`voidbox/gui/theme.py`)**: Uses `dwmapi.dll` (`DWMWA_USE_IMMERSIVE_DARK_MODE` + `DWMWA_CAPTION_COLOR`) so the window caption bar seamlessly matches `Full Dark (OLED)` (`#000000`), `Dark (Legacy)`, and `Light` themes across both the main analyzer and VirusTotal Mini-Widget.
+- **Maximized Launch, Delayed Subtle Splitter Handles & VT Sandbox Warning**: Launches maximized by default, reveals subtle splitter resize handles only after resting the cursor near them (~260ms), and adds a security reminder in VirusTotal Settings to keep API keys on the host PC rather than inside Windows Sandbox.
+- **Fast Win32 Toolhelp32 Process Sweep (`voidbox/monitors/process_monitor.py`)**: Replaced full-system `psutil.process_iter` attribute polling with native `CreateToolhelp32Snapshot` (~12ms vs ~3.5s) and lazy per-target queries so IOCP child-process notifications are never stalled.
+
 ## [1.5.4] - 2026-12-04
 
 ### Fixed (Critical Stability & Sandbox Hardening Hotfix)

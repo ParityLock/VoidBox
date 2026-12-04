@@ -58,6 +58,7 @@ from voidbox.gui.theme import (
     PALETTE,
     THEME_LABELS,
     apply_theme,
+    apply_windows_titlebar_theme,
     get_active_theme,
     save_theme_preference,
 )
@@ -697,6 +698,15 @@ class VTSettingsDialog(QDialog):
         key_row.addWidget(btn_get)
         layout.addLayout(key_row)
 
+        sec_warn = QLabel(
+            "Security tip: Keep your VT API key on your host PC only. Avoid entering it inside Windows Sandbox "
+            "when detonating info-stealers -- use 'VT Web' (no key required) inside the VM, or scan quarantined "
+            "files back on your host."
+        )
+        sec_warn.setWordWrap(True)
+        sec_warn.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
+        layout.addWidget(sec_warn)
+
         theme_row = QHBoxLayout()
         theme_row.addWidget(QLabel("Theme:"))
         self.theme_combo = QComboBox()
@@ -1094,6 +1104,10 @@ class VirusTotalMiniWindow(QWidget):
         else:
             self.btn_rescan.setStyleSheet("")
             self.btn_rescan.setToolTip("Force a fresh scan on VirusTotal")
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_titlebar_theme(self)
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         self._closed = True

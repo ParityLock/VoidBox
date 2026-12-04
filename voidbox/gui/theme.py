@@ -42,6 +42,7 @@ _THEME_SPECS: dict[str, dict[str, Any]] = {
             "border": "#262f40",
             "border_hi": "#36415a",
             "scroll_hover": "#4a5672",
+            "splitter_hover": "#222c3e",
             "text": "#e6e9ef",
             "muted": "#8b95a7",
             "disabled": "#4b5466",
@@ -95,6 +96,7 @@ _THEME_SPECS: dict[str, dict[str, Any]] = {
             "border": "#1e1e26",
             "border_hi": "#2e2e3b",
             "scroll_hover": "#424255",
+            "splitter_hover": "#1d1d24",
             "text": "#f3f4f6",
             "muted": "#8e95a5",
             "disabled": "#454a57",
@@ -148,6 +150,7 @@ _THEME_SPECS: dict[str, dict[str, Any]] = {
             "border": "#d0d7de",
             "border_hi": "#94a3b8",
             "scroll_hover": "#64748b",
+            "splitter_hover": "#d5e3f2",
             "text": "#0f172a",
             "muted": "#475569",
             "disabled": "#94a3b8",
@@ -767,8 +770,8 @@ QSplitter::handle:horizontal {{
 QSplitter::handle:vertical {{
     height: 6px;
 }}
-QSplitter::handle:hover {{
-    background-color: {p['accent_bg']};
+QSplitter::handle[hoverReveal="true"] {{
+    background-color: {p['splitter_hover']};
 }}
 
 /* ---------- scrollbars ---------- */
@@ -907,4 +910,63 @@ def apply_theme(app, theme_name: str | None = None) -> str:
     qss = build_qss(theme_name=chosen)
     _ACTIVE_QSS = qss
     app.setStyleSheet(qss)
+    try:
+        for w in app.topLevelWidgets():
+            apply_windows_titlebar_theme(w, chosen)
+    except Exception:
+        pass
     return qss
+
+
+def _hex_to_win32_colorref(hex_color: str) -> int:
+    clean = (hex_color or "").strip().lstrip("#")
+    if len(clean) != 6:
+        return 0xFFFFFFFF
+    r = int(clean[0:2], 16)
+    g = int(clean[2:4], 16)
+    b = int(clean[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def apply_windows_titlebar_theme(widget: Any, theme_name: str | None = None) -> None:
+    """Apply Windows 10/11 DWM immersive dark mode & exact caption color to a Qt top-level window."""
+    if os.name != "nt" or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+        return
+    if widget is None or not hasattr(widget, "winId"):
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        dwmapi.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        chosen = normalize_theme_name(theme_name or _ACTIVE_THEME)
+        is_dark = chosen != "light"
+        dark_val = ctypes.c_int(1 if is_dark else 0)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ / Win11), fallback 19 (older Win10)
+        hr = dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val)
+        )
+        if hr != 0:
+            dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd), 19, ctypes.byref(dark_val), ctypes.sizeof(dark_val)
+            )
+
+        # DWMWA_CAPTION_COLOR = 35 (Win11 22000+): exact titlebar color matching OLED #000000 / Dark / Light
+        bg_hex = _THEME_SPECS[chosen]["palette"]["bg"]
+        colorref = ctypes.c_uint32(_hex_to_win32_colorref(bg_hex))
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 35, ctypes.byref(colorref), ctypes.sizeof(colorref)
+        )
+    except Exception:
+        pass

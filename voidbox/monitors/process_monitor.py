@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import os
 import subprocess
 import threading
@@ -113,6 +115,77 @@ def is_critical_os_process(pid: int, name: str = "", exe_path: str = "") -> bool
     if exe_path:
         cands.append(os.path.basename(exe_path).strip().lower())
     return any(c in CRITICAL_OS_PROCESSES for c in cands if c)
+
+
+def _snapshot_processes_fast() -> tuple[dict[int, tuple[int, str]], dict[int, list[int]]]:
+    """Fast Win32 Toolhelp32 snapshot returning ({pid: (ppid, name)}, {ppid: [child_pids]}) in ~10ms."""
+    procs_basic: dict[int, tuple[int, str]] = {}
+    children_map: dict[int, list[int]] = {}
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        invalid = wintypes.HANDLE(-1).value
+        if snap and snap != invalid:
+            try:
+                pe = _PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+                if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                    while True:
+                        pid = int(pe.th32ProcessID)
+                        if pid > 0:
+                            ppid = int(pe.th32ParentProcessID)
+                            name = str(pe.szExeFile or "")
+                            procs_basic[pid] = (ppid, name)
+                            children_map.setdefault(ppid, []).append(pid)
+                        if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                            break
+            finally:
+                k32.CloseHandle(snap)
+            return procs_basic, children_map
+    except Exception:
+        pass
+
+    # Fallback to psutil if Toolhelp32 ever fails
+    try:
+        for proc in psutil.process_iter(["pid", "ppid", "name"]):
+            try:
+                info = proc.info
+                pid = int(info.get("pid") or 0)
+                if pid <= 0:
+                    continue
+                ppid = int(info.get("ppid") or 0)
+                name = str(info.get("name") or "")
+                procs_basic[pid] = (ppid, name)
+                children_map.setdefault(ppid, []).append(pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+    except Exception:
+        pass
+    return procs_basic, children_map
 
 
 def _safe_query_psutil_proc(pid: int) -> tuple[int, str, str, str, Optional[float]]:
@@ -256,9 +329,9 @@ class ProcessMonitor(BaseMonitor):
                 break
 
             now = time.perf_counter()
-            if now - last_sweep >= 0.25:
-                last_sweep = now
+            if now - last_sweep >= 0.4:
                 self._sweep_processes()
+                last_sweep = time.perf_counter()
 
     def _handle_iocp_message(self, msg_id: int, pid: int) -> None:
         if pid <= 0 or pid in self._ignore_pids:
@@ -416,39 +489,66 @@ class ProcessMonitor(BaseMonitor):
                 pass
 
     def _sweep_processes(self) -> None:
-        procs_data: dict[int, tuple[psutil.Process, dict[str, Any]]] = {}
-        children_map: dict[int, list[int]] = {}
-
-        try:
-            for proc in psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline", "create_time"]):
-                try:
-                    info = proc.info
-                    pid = int(info.get("pid") or 0)
-                    if pid <= 0:
-                        continue
-                    ppid = int(info.get("ppid") or 0)
-                    procs_data[pid] = (proc, info)
-                    children_map.setdefault(ppid, []).append(pid)
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-                    continue
-        except Exception:
+        procs_basic, children_map = _snapshot_processes_fast()
+        if not procs_basic:
             return
 
         new_descendants: list[tuple[int, int, str, str, str, float]] = []
         missing_active: list[int] = []
 
+        # Collect tracked PIDs and BFS candidate children under lock (fast, no OS calls).
         with self._lock:
-            # Enrich currently tracked processes and update cpu_percent.
-            for pid, proc_info in self._processes.items():
-                entry = procs_data.get(pid)
-                if entry is None:
-                    if pid in self._active_pids:
-                        missing_active.append(pid)
+            tracked_snapshot = list(self._processes.keys())
+            active_snapshot = set(self._active_pids)
+            rec_ctimes = dict(self._pid_create_times)
+            min_valid_epoch = self._session_start_epoch - 2.0
+
+            # Pre-collect potential BFS candidates (only children/descendants of tracked PIDs)
+            candidate_edges: list[tuple[int, int, str]] = []
+            queue = list(self._tracked_pids)
+            seen_bfs = set(self._tracked_pids)
+            while queue:
+                parent_pid = queue.pop(0)
+                for child_pid in children_map.get(parent_pid, ()):
+                    if child_pid in seen_bfs or child_pid in self._ignore_pids or child_pid <= 4:
+                        continue
+                    basic = procs_basic.get(child_pid)
+                    if basic is None:
+                        continue
+                    _c_ppid, c_name = basic
+                    if is_critical_os_process(child_pid, c_name):
+                        continue
+                    seen_bfs.add(child_pid)
+                    candidate_edges.append((parent_pid, child_pid, c_name))
+                    queue.append(child_pid)
+
+        # Query detailed psutil info ONLY for tracked PIDs + candidate descendants (typically 1-10 procs, not 300).
+        tracked_details: dict[int, tuple[int, str, str, str, Optional[float], Optional[float]]] = {}
+        for pid in tracked_snapshot:
+            if pid not in procs_basic:
+                if pid in active_snapshot:
+                    missing_active.append(pid)
+                continue
+            q_ppid, q_name, q_exe, q_cmd, q_ctime = _safe_query_psutil_proc(pid)
+            cpu_val: Optional[float] = None
+            if pid in active_snapshot:
+                try:
+                    cpu_val = round(float(psutil.Process(pid).cpu_percent(interval=None)), 1)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    cpu_val = None
+            tracked_details[pid] = (q_ppid, q_name, q_exe, q_cmd, q_ctime, cpu_val)
+
+        candidate_details: dict[int, tuple[int, str, str, str, Optional[float]]] = {}
+        for _parent_pid, child_pid, _c_name in candidate_edges:
+            candidate_details[child_pid] = _safe_query_psutil_proc(child_pid)
+
+        with self._lock:
+            # Enrich currently tracked processes and detect PID reuse.
+            for pid, (q_ppid, q_name, q_exe, q_cmd, live_ctime, cpu_val) in tracked_details.items():
+                proc_info = self._processes.get(pid)
+                if proc_info is None:
                     continue
-                proc_obj, info = entry
-                live_ctime = info.get("create_time")
                 rec_ctime = self._pid_create_times.get(pid)
-                # Detect PID reuse: if a tracked process exited and Windows recycled its PID for a newer process
                 if (
                     live_ctime is not None
                     and rec_ctime is not None
@@ -457,63 +557,44 @@ class ProcessMonitor(BaseMonitor):
                     if pid in self._active_pids:
                         missing_active.append(pid)
                     continue
-
-                ppid = int(info.get("ppid") or 0)
-                name = str(info.get("name") or "")
-                exe_path = str(info.get("exe") or "")
-                cmdline = _format_cmdline(info.get("cmdline"))
-
+                b_ppid, b_name = procs_basic.get(pid, (0, ""))
+                ppid = q_ppid or b_ppid
+                name = q_name or b_name
                 if proc_info.ppid == 0 and ppid:
                     proc_info.ppid = ppid
                 if (not proc_info.name or proc_info.name.startswith("pid_")) and name:
                     proc_info.name = name
-                if not proc_info.exe_path and exe_path:
-                    proc_info.exe_path = exe_path
-                if not proc_info.cmdline and cmdline:
-                    proc_info.cmdline = cmdline
+                if not proc_info.exe_path and q_exe:
+                    proc_info.exe_path = q_exe
+                if not proc_info.cmdline and q_cmd:
+                    proc_info.cmdline = q_cmd
+                if cpu_val is not None:
+                    proc_info.cpu_percent = cpu_val
 
-                if pid in self._active_pids:
-                    try:
-                        proc_info.cpu_percent = round(float(proc_obj.cpu_percent(interval=None)), 1)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-                        pass
-
-            # BFS from tracked PIDs to catch detached children/grandchildren,
-            # strictly guarded against Windows PID reuse (e.g. recycled smss.exe PID 912 -> csrss.exe/wininit.exe!).
-            min_valid_epoch = self._session_start_epoch - 2.0
+            # Validate BFS candidates against PID-reuse & critical OS process guards.
             bfs_ctimes: dict[int, float] = dict(self._pid_create_times)
-            queue = list(self._tracked_pids)
-            seen_bfs = set(self._tracked_pids)
-            while queue:
-                parent_pid = queue.pop(0)
+            accepted_parents: set[int] = set(self._tracked_pids)
+            for parent_pid, child_pid, b_name in candidate_edges:
+                if parent_pid not in accepted_parents:
+                    continue
+                q_ppid, q_name, q_exe, q_cmd, raw_ctime = candidate_details.get(
+                    child_pid, (0, b_name, "", "", None)
+                )
+                c_name = q_name or b_name
+                if is_critical_os_process(child_pid, c_name, q_exe):
+                    continue
+                # Fail closed if create_time cannot be read (e.g., AccessDenied on SYSTEM/PPL process)
+                if raw_ctime is None:
+                    continue
+                c_ctime = float(raw_ctime)
                 parent_ctime = bfs_ctimes.get(parent_pid, self._session_start_epoch)
-                for child_pid in children_map.get(parent_pid, ()):
-                    if child_pid in seen_bfs or child_pid in self._ignore_pids or child_pid <= 4:
-                        continue
-                    if child_pid not in procs_data:
-                        continue
-                    _, c_info = procs_data[child_pid]
-                    c_name = str(c_info.get("name") or "")
-                    c_exe = str(c_info.get("exe") or "")
-                    # Never adopt protected OS kernel/session processes
-                    if is_critical_os_process(child_pid, c_name, c_exe):
-                        continue
-                    raw_ctime = c_info.get("create_time")
-                    # Fail closed if create_time cannot be read (e.g., AccessDenied on SYSTEM/PPL process)
-                    if raw_ctime is None:
-                        continue
-                    c_ctime = float(raw_ctime)
-                    # Reject any process born before the session started OR before its purported parent (PID reuse!)
-                    if c_ctime < min_valid_epoch or c_ctime < (parent_ctime - 0.25):
-                        continue
-
-                    seen_bfs.add(child_pid)
-                    bfs_ctimes[child_pid] = c_ctime
-                    queue.append(child_pid)
-                    if child_pid not in self._tracked_pids:
-                        c_ppid = int(c_info.get("ppid") or parent_pid)
-                        c_cmd = _format_cmdline(c_info.get("cmdline"))
-                        new_descendants.append((child_pid, c_ppid, c_name, c_exe, c_cmd, c_ctime))
+                if c_ctime < min_valid_epoch or c_ctime < (parent_ctime - 0.25):
+                    continue
+                bfs_ctimes[child_pid] = c_ctime
+                accepted_parents.add(child_pid)
+                if child_pid not in self._tracked_pids:
+                    c_ppid = q_ppid or parent_pid
+                    new_descendants.append((child_pid, c_ppid, c_name, q_exe, q_cmd, c_ctime))
 
         # Assign detached children to Job Object and register outside lock.
         for child_pid, c_ppid, c_name, c_exe, c_cmd, c_ctime in new_descendants:

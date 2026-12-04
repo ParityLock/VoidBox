@@ -1871,7 +1871,26 @@ rule Unsupported_PE_Module_FailClosed {
             _FakeProc({"pid": 9999, "ppid": 912, "name": "miner_stage2.exe", "exe": r"C:\Temp\miner_stage2.exe", "cmdline": ["miner_stage2.exe"], "create_time": now + 0.5}),
         ]
 
-        with patch("voidbox.monitors.process_monitor.psutil.process_iter", return_value=fake_procs):
+        fake_basic = {p.info["pid"]: (p.info["ppid"], p.info["name"]) for p in fake_procs}
+        fake_children: dict[int, list[int]] = {}
+        for p in fake_procs:
+            fake_children.setdefault(p.info["ppid"], []).append(p.info["pid"])
+        fake_by_pid = {p.info["pid"]: p.info for p in fake_procs}
+
+        def _fake_query(pid: int):
+            info = fake_by_pid.get(pid)
+            if not info:
+                return 0, "", "", "", None
+            cmd = " ".join(info.get("cmdline") or [])
+            return info["ppid"], info["name"], info["exe"], cmd, info["create_time"]
+
+        with patch(
+            "voidbox.monitors.process_monitor._snapshot_processes_fast",
+            return_value=(fake_basic, fake_children),
+        ), patch(
+            "voidbox.monitors.process_monitor._safe_query_psutil_proc",
+            side_effect=_fake_query,
+        ):
             mon._sweep_processes()
 
         tracked = mon.get_tracked_pids()

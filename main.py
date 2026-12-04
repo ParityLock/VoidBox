@@ -156,7 +156,10 @@ def _run_gui() -> int:
 
     controller = AnalysisController()
     window = VoidBoxMainWindow(controller)
-    window.show()
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+        window.show()
+    else:
+        window.showMaximized()
     return app.exec_()
 
 
