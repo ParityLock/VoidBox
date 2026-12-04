@@ -314,7 +314,7 @@ class VoidBoxTestSuite(unittest.TestCase):
         self.assertIn("DisableTaskMgr", md_text)
 
     def test_wsb_xml_generation(self) -> None:
-        # Standalone exe mode (2 mapped folders)
+        # Standalone exe mode (3 mapped folders: Samples RO, Reports RW, VoidBox RO)
         xml_standalone = generate_wsb_xml(
             WsbConfig(
                 host_share_dir=r"C:\SandboxShare",
@@ -326,13 +326,14 @@ class VoidBoxTestSuite(unittest.TestCase):
         root_sa = ET.fromstring(xml_standalone)
         self.assertEqual(root_sa.tag, "Configuration")
         folders_sa = root_sa.findall("./MappedFolders/MappedFolder")
-        self.assertEqual(len(folders_sa), 2)
+        self.assertEqual(len(folders_sa), 3)
         by_host_sa = {f.findtext("HostFolder"): f for f in folders_sa}
-        self.assertEqual(by_host_sa[r"C:\SandboxShare"].findtext("ReadOnly"), "false")
+        self.assertEqual(by_host_sa[r"C:\SandboxShare\Samples"].findtext("ReadOnly"), "true")
+        self.assertEqual(by_host_sa[r"C:\SandboxShare\Reports"].findtext("ReadOnly"), "false")
         self.assertEqual(by_host_sa[r"C:\Fake\dist"].findtext("ReadOnly"), "true")
         self.assertIn("run_in_sandbox.bat", root_sa.findtext("./LogonCommand/Command") or "")
 
-        # Signed-Python mode (3 mapped folders incl. C:\VoidBoxPython)
+        # Signed-Python mode (4 mapped folders incl. C:\VoidBoxPython)
         xml_py = generate_wsb_xml(
             WsbConfig(
                 host_share_dir=r"C:\SandboxShare",
@@ -345,9 +346,10 @@ class VoidBoxTestSuite(unittest.TestCase):
         root_py = ET.fromstring(xml_py)
         self.assertEqual(root_py.tag, "Configuration")
         folders_py = root_py.findall("./MappedFolders/MappedFolder")
-        self.assertEqual(len(folders_py), 3)
+        self.assertEqual(len(folders_py), 4)
         by_host_py = {f.findtext("HostFolder"): f for f in folders_py}
-        self.assertEqual(by_host_py[r"C:\SandboxShare"].findtext("ReadOnly"), "false")
+        self.assertEqual(by_host_py[r"C:\SandboxShare\Samples"].findtext("ReadOnly"), "true")
+        self.assertEqual(by_host_py[r"C:\SandboxShare\Reports"].findtext("ReadOnly"), "false")
         self.assertEqual(by_host_py[r"C:\Fake\VoidBox"].findtext("ReadOnly"), "true")
         self.assertEqual(by_host_py[r"C:\Fake\Python"].findtext("SandboxFolder"), r"C:\VoidBoxPython")
         self.assertEqual(by_host_py[r"C:\Fake\Python"].findtext("ReadOnly"), "true")
@@ -1633,11 +1635,12 @@ rule Unsupported_PE_Module_FailClosed {
         tricky_path = r"C:\Users\Дмитро\Tools & Sandbox (v1.5)\Share"
         xml1 = generate_wsb_xml(WsbConfig(host_share_dir=tricky_path, voidbox_dir=tricky_path))
         root1 = ET.fromstring(xml1)
-        self.assertIn(tricky_path, [el.text for el in root1.findall(".//HostFolder")])
+        self.assertIn(tricky_path + r"\Samples", [el.text for el in root1.findall(".//HostFolder")])
+        self.assertIn(tricky_path + r"\Reports", [el.text for el in root1.findall(".//HostFolder")])
 
         xml2 = _fallback_generate_wsb_xml(tricky_path, True, True, False, True, True)
         root2 = ET.fromstring(xml2)
-        self.assertEqual(root2.findtext(".//HostFolder"), tricky_path)
+        self.assertEqual(root2.findtext(".//HostFolder"), tricky_path + r"\Samples")
 
         xss_name = '</script><img src=x onerror="alert(1)">.exe'
         summary = SessionSummary(
@@ -1803,6 +1806,80 @@ rule Unsupported_PE_Module_FailClosed {
         finally:
             win.close()
             app.processEvents()
+
+    def test_v154_pid_reuse_does_not_adopt_os_tree(self) -> None:
+        """PID reuse of exited smss.exe PID (e.g. 912) must NEVER adopt csrss/wininit/lsass/svchost."""
+        from unittest.mock import patch
+        from voidbox.core.event_bus import EventBus
+        from voidbox.monitors.process_monitor import ProcessMonitor, is_critical_os_process
+
+        self.assertTrue(is_critical_os_process(4, "System", ""))
+        self.assertTrue(is_critical_os_process(924, "csrss.exe", r"C:\Windows\System32\csrss.exe"))
+        self.assertTrue(is_critical_os_process(988, "wininit.exe", r"C:\Windows\System32\wininit.exe"))
+        self.assertTrue(is_critical_os_process(1004, "lsass.exe", r"C:\Windows\System32\lsass.exe"))
+        self.assertTrue(is_critical_os_process(2000, "vmcomputeagent.exe", ""))
+        self.assertFalse(is_critical_os_process(9999, "payload.exe", r"C:\Temp\payload.exe"))
+
+        class _DummyJob:
+            def __init__(self) -> None:
+                self.assigned: list[int] = []
+
+            def assign_pid(self, pid: int) -> bool:
+                self.assigned.append(pid)
+                return True
+
+            def poll_completion(self, timeout_ms: int = 0):
+                return None
+
+            def post_stop_sentinel(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self, info: dict) -> None:
+                self.info = info
+
+            def cpu_percent(self, interval=None) -> float:
+                return 0.0
+
+        now = time.time()
+        boot_time = now - 600.0
+        bus = EventBus()
+        job = _DummyJob()
+        mon = ProcessMonitor(bus, job)  # type: ignore[arg-type]
+        mon._session_start_epoch = now - 1.0
+        # Malware spawned R8.exe which Windows gave recycled PID 912 (formerly smss.exe)
+        mon._record_new_process(
+            912,
+            ppid_hint=5000,
+            name_hint="R8.exe",
+            exe_hint=r"C:\ProgramData\Microsoft\Intel\R8.exe",
+            create_time_hint=now,
+        )
+
+        fake_procs = [
+            _FakeProc({"pid": 912, "ppid": 5000, "name": "R8.exe", "exe": r"C:\ProgramData\R8.exe", "cmdline": ["R8.exe"], "create_time": now}),
+            # Boot-time OS processes whose PPID was the old smss.exe (912)
+            _FakeProc({"pid": 924, "ppid": 912, "name": "csrss.exe", "exe": r"C:\Windows\System32\csrss.exe", "cmdline": [], "create_time": boot_time}),
+            _FakeProc({"pid": 988, "ppid": 912, "name": "wininit.exe", "exe": r"C:\Windows\System32\wininit.exe", "cmdline": [], "create_time": boot_time}),
+            _FakeProc({"pid": 1000, "ppid": 988, "name": "services.exe", "exe": r"C:\Windows\System32\services.exe", "cmdline": [], "create_time": boot_time + 1.0}),
+            _FakeProc({"pid": 1004, "ppid": 988, "name": "lsass.exe", "exe": r"C:\Windows\System32\lsass.exe", "cmdline": [], "create_time": boot_time + 1.0}),
+            # Even a non-critical older service born before the session must NOT be adopted
+            _FakeProc({"pid": 1008, "ppid": 912, "name": "helper_old.exe", "exe": r"C:\Windows\System32\helper_old.exe", "cmdline": [], "create_time": boot_time + 2.0}),
+            # A process with AccessDenied (create_time=None) must fail-closed
+            _FakeProc({"pid": 1012, "ppid": 912, "name": "protected_ppl.exe", "exe": "", "cmdline": [], "create_time": None}),
+            # Genuine child spawned by R8.exe AFTER R8.exe started MUST be adopted
+            _FakeProc({"pid": 9999, "ppid": 912, "name": "miner_stage2.exe", "exe": r"C:\Temp\miner_stage2.exe", "cmdline": ["miner_stage2.exe"], "create_time": now + 0.5}),
+        ]
+
+        with patch("voidbox.monitors.process_monitor.psutil.process_iter", return_value=fake_procs):
+            mon._sweep_processes()
+
+        tracked = mon.get_tracked_pids()
+        self.assertIn(912, tracked)
+        self.assertIn(9999, tracked)
+        for forbidden in (924, 988, 1000, 1004, 1008, 1012):
+            self.assertNotIn(forbidden, tracked)
+            self.assertNotIn(forbidden, job.assigned)
 
 
 if __name__ == "__main__":

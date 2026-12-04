@@ -2,6 +2,13 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.5.4] - 2026-12-04
+
+### Fixed (Critical Stability & Sandbox Hardening Hotfix)
+- **Windows Sandbox BSOD (`0x80370106`) on PID Reuse (`voidbox/monitors/process_monitor.py`, `voidbox/core/controller.py`)**: Fixed a critical PID-reuse bug where a malware child reusing an exited boot-time PID (e.g. `smss.exe` PID `912`) caused BFS process sweeping to adopt `csrss.exe` / `wininit.exe` / `services.exe` / `lsass.exe` / `vmcomputeagent.exe` and terminate them on session timeout. Added strict `create_time` validation (`child.create_time >= parent.create_time` and `>= session_start_epoch`), fail-closed handling on unreadable `create_time`, and a protected `CRITICAL_OS_PROCESSES` guard across process adoption, freezing, and termination.
+- **Hypervisor-Enforced Read-Only `Samples` Mount (`voidbox/core/wsb_generator.py`, `setup_and_launch_sandbox.bat`, `voidbox/gui/widgets.py`)**: Split `SandboxShare` into two dedicated `.wsb` mounts -- `C:\SandboxShare\Samples` with `<ReadOnly>true</ReadOnly>` (preventing malware inside Windows Sandbox from modifying or encrypting host samples) and `C:\SandboxShare\Reports` with `<ReadOnly>false</ReadOnly>`.
+- **Default `Unlimited` Session Timeout & `Settings -> Always Unlimited Time` (`voidbox/gui/main_window.py`)**: Changed the default GUI session timeout from `120 s` to `Unlimited` so live investigations are never cut off mid-run, with a persistent `Settings -> Always Unlimited Time` toggle (default on; disabling it remembers your last manually selected timeout).
+
 ## [1.5.3] - 2026-12-04
 
 ### Added & Improved

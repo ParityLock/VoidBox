@@ -78,8 +78,10 @@ def generate_wsb_xml(cfg: WsbConfig) -> str:
     )
     python_dir = cfg.python_dir.strip() or _default_python_dir()
 
+    host_share_clean = host_share_dir.rstrip("\\/")
     mapped_folders: list[tuple[str, str, bool]] = [
-        (host_share_dir, r"C:\Users\WDAGUtilityAccount\Desktop\SandboxShare", False),
+        (f"{host_share_clean}\\Samples", r"C:\Users\WDAGUtilityAccount\Desktop\SandboxShare\Samples", True),
+        (f"{host_share_clean}\\Reports", r"C:\Users\WDAGUtilityAccount\Desktop\SandboxShare\Reports", False),
         (voidbox_dir, r"C:\Users\WDAGUtilityAccount\Desktop\VoidBox", True),
     ]
     if not cfg.standalone_exe_mode:
@@ -129,8 +131,9 @@ def write_wsb_file(
 ) -> str:
     """Write the generated .wsb XML to disk (optionally creating host_share_dir) and return its path."""
     if create_share_dir:
-        share_dir = cfg.host_share_dir.strip() or r"C:\SandboxShare"
-        Path(share_dir).mkdir(parents=True, exist_ok=True)
+        share_dir = Path(cfg.host_share_dir.strip() or r"C:\SandboxShare")
+        (share_dir / "Samples").mkdir(parents=True, exist_ok=True)
+        (share_dir / "Reports").mkdir(parents=True, exist_ok=True)
 
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

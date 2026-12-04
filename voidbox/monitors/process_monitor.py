@@ -78,13 +78,54 @@ def _is_lolbin_name(name: str, exe_path: str) -> bool:
     return any(cand in LOLBIN_EXECUTABLES for cand in candidates if cand)
 
 
-def _safe_query_psutil_proc(pid: int) -> tuple[int, str, str, str]:
-    """Best-effort query of (ppid, name, exe_path, cmdline) for a live PID."""
+CRITICAL_OS_PROCESSES: frozenset[str] = frozenset(
+    {
+        "system",
+        "system idle process",
+        "idle",
+        "registry",
+        "memory compression",
+        "secure system",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "services.exe",
+        "lsass.exe",
+        "lsaiso.exe",
+        "fontdrvhost.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "vmcomputeagent.exe",
+        "vmmem",
+        "vmmemcmfirstboot",
+    }
+)
+
+
+def is_critical_os_process(pid: int, name: str = "", exe_path: str = "") -> bool:
+    """Return True if `pid`/`name` is a protected Windows kernel/session process that must NEVER be adopted or killed."""
+    if pid <= 4:
+        return True
+    cands = []
+    if name:
+        cands.append(name.strip().lower())
+    if exe_path:
+        cands.append(os.path.basename(exe_path).strip().lower())
+    return any(c in CRITICAL_OS_PROCESSES for c in cands if c)
+
+
+def _safe_query_psutil_proc(pid: int) -> tuple[int, str, str, str, Optional[float]]:
+    """Best-effort query of (ppid, name, exe_path, cmdline, create_time) for a live PID."""
     try:
         proc = psutil.Process(pid)
         with proc.oneshot():
             ppid = int(proc.ppid() or 0)
             name = str(proc.name() or "")
+            try:
+                ctime: Optional[float] = float(proc.create_time())
+            except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                ctime = None
             try:
                 exe_path = str(proc.exe() or "")
             except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
@@ -93,9 +134,9 @@ def _safe_query_psutil_proc(pid: int) -> tuple[int, str, str, str]:
                 cmdline = _format_cmdline(proc.cmdline())
             except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
                 cmdline = ""
-            return ppid, name, exe_path, cmdline
+            return ppid, name, exe_path, cmdline, ctime
     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-        return 0, "", "", ""
+        return 0, "", "", "", None
 
 
 class ProcessMonitor(BaseMonitor):
@@ -116,8 +157,10 @@ class ProcessMonitor(BaseMonitor):
         self._on_all_exited = on_all_exited
 
         self._lock = threading.RLock()
+        self._session_start_epoch: float = time.time()
         self._tracked_pids: set[int] = set()
         self._active_pids: set[int] = set()
+        self._pid_create_times: dict[int, float] = {}
         self._processes: dict[int, ProcessInfo] = {}
         self._root_registered: bool = False
         self._all_exited_notified: bool = False
@@ -133,13 +176,16 @@ class ProcessMonitor(BaseMonitor):
         if pid <= 0 or pid in self._ignore_pids:
             return
 
-        q_ppid, q_name, q_exe, q_cmd = _safe_query_psutil_proc(pid)
+        q_ppid, q_name, q_exe, q_cmd, q_ctime = _safe_query_psutil_proc(pid)
         resolved_exe = exe_path or q_exe
         resolved_name = _resolve_proc_name(name or q_name, resolved_exe, pid)
         resolved_cmd = cmdline or q_cmd
 
         with self._lock:
             now_ms = round(self.event_bus.elapsed_ms(), 2)
+            eff_ctime = q_ctime if q_ctime is not None else time.time()
+            self._pid_create_times[pid] = eff_ctime
+            self._session_start_epoch = min(self._session_start_epoch, eff_ctime)
             existing = self._processes.get(pid)
             if existing is None:
                 proc_info = ProcessInfo(
@@ -233,20 +279,27 @@ class ProcessMonitor(BaseMonitor):
         name_hint: str = "",
         exe_hint: str = "",
         cmdline_hint: str = "",
+        create_time_hint: Optional[float] = None,
     ) -> None:
-        if pid <= 0 or pid in self._ignore_pids:
+        if pid <= 4 or pid in self._ignore_pids:
             return
 
         if not name_hint and not exe_hint and not cmdline_hint:
-            q_ppid, q_name, q_exe, q_cmd = _safe_query_psutil_proc(pid)
+            q_ppid, q_name, q_exe, q_cmd, q_ctime = _safe_query_psutil_proc(pid)
         else:
-            q_ppid, q_name, q_exe, q_cmd = ppid_hint, name_hint, exe_hint, cmdline_hint
+            q_ppid, q_name, q_exe, q_cmd, q_ctime = ppid_hint, name_hint, exe_hint, cmdline_hint, create_time_hint
 
         resolved_name = _resolve_proc_name(q_name, q_exe, pid)
+        if is_critical_os_process(pid, resolved_name, q_exe):
+            return
         proc_snapshot: Optional[ProcessInfo] = None
         is_new = False
 
         with self._lock:
+            if q_ctime is not None:
+                self._pid_create_times[pid] = q_ctime
+            else:
+                self._pid_create_times.setdefault(pid, time.time())
             existing = self._processes.get(pid)
             if existing is not None:
                 if existing.ppid == 0 and q_ppid:
@@ -367,7 +420,7 @@ class ProcessMonitor(BaseMonitor):
         children_map: dict[int, list[int]] = {}
 
         try:
-            for proc in psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline"]):
+            for proc in psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline", "create_time"]):
                 try:
                     info = proc.info
                     pid = int(info.get("pid") or 0)
@@ -381,7 +434,7 @@ class ProcessMonitor(BaseMonitor):
         except Exception:
             return
 
-        new_descendants: list[tuple[int, int, str, str, str]] = []
+        new_descendants: list[tuple[int, int, str, str, str, float]] = []
         missing_active: list[int] = []
 
         with self._lock:
@@ -393,6 +446,18 @@ class ProcessMonitor(BaseMonitor):
                         missing_active.append(pid)
                     continue
                 proc_obj, info = entry
+                live_ctime = info.get("create_time")
+                rec_ctime = self._pid_create_times.get(pid)
+                # Detect PID reuse: if a tracked process exited and Windows recycled its PID for a newer process
+                if (
+                    live_ctime is not None
+                    and rec_ctime is not None
+                    and abs(float(live_ctime) - rec_ctime) > 2.0
+                ):
+                    if pid in self._active_pids:
+                        missing_active.append(pid)
+                    continue
+
                 ppid = int(info.get("ppid") or 0)
                 name = str(info.get("name") or "")
                 exe_path = str(info.get("exe") or "")
@@ -413,26 +478,45 @@ class ProcessMonitor(BaseMonitor):
                     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                         pass
 
-            # BFS from tracked PIDs to catch any detached children/grandchildren.
+            # BFS from tracked PIDs to catch detached children/grandchildren,
+            # strictly guarded against Windows PID reuse (e.g. recycled smss.exe PID 912 -> csrss.exe/wininit.exe!).
+            min_valid_epoch = self._session_start_epoch - 2.0
+            bfs_ctimes: dict[int, float] = dict(self._pid_create_times)
             queue = list(self._tracked_pids)
             seen_bfs = set(self._tracked_pids)
             while queue:
                 parent_pid = queue.pop(0)
+                parent_ctime = bfs_ctimes.get(parent_pid, self._session_start_epoch)
                 for child_pid in children_map.get(parent_pid, ()):
-                    if child_pid in seen_bfs or child_pid in self._ignore_pids:
+                    if child_pid in seen_bfs or child_pid in self._ignore_pids or child_pid <= 4:
                         continue
+                    if child_pid not in procs_data:
+                        continue
+                    _, c_info = procs_data[child_pid]
+                    c_name = str(c_info.get("name") or "")
+                    c_exe = str(c_info.get("exe") or "")
+                    # Never adopt protected OS kernel/session processes
+                    if is_critical_os_process(child_pid, c_name, c_exe):
+                        continue
+                    raw_ctime = c_info.get("create_time")
+                    # Fail closed if create_time cannot be read (e.g., AccessDenied on SYSTEM/PPL process)
+                    if raw_ctime is None:
+                        continue
+                    c_ctime = float(raw_ctime)
+                    # Reject any process born before the session started OR before its purported parent (PID reuse!)
+                    if c_ctime < min_valid_epoch or c_ctime < (parent_ctime - 0.25):
+                        continue
+
                     seen_bfs.add(child_pid)
+                    bfs_ctimes[child_pid] = c_ctime
                     queue.append(child_pid)
-                    if child_pid not in self._tracked_pids and child_pid in procs_data:
-                        _, c_info = procs_data[child_pid]
+                    if child_pid not in self._tracked_pids:
                         c_ppid = int(c_info.get("ppid") or parent_pid)
-                        c_name = str(c_info.get("name") or "")
-                        c_exe = str(c_info.get("exe") or "")
                         c_cmd = _format_cmdline(c_info.get("cmdline"))
-                        new_descendants.append((child_pid, c_ppid, c_name, c_exe, c_cmd))
+                        new_descendants.append((child_pid, c_ppid, c_name, c_exe, c_cmd, c_ctime))
 
         # Assign detached children to Job Object and register outside lock.
-        for child_pid, c_ppid, c_name, c_exe, c_cmd in new_descendants:
+        for child_pid, c_ppid, c_name, c_exe, c_cmd, c_ctime in new_descendants:
             try:
                 self.job_mgr.assign_pid(child_pid)
             except Exception:
@@ -443,9 +527,10 @@ class ProcessMonitor(BaseMonitor):
                 name_hint=c_name,
                 exe_hint=c_exe,
                 cmdline_hint=c_cmd,
+                create_time_hint=c_ctime,
             )
 
-        # Fallback exit check for tracked PIDs missing from process_iter (e.g., if assign_pid failed).
+        # Fallback exit check for tracked PIDs missing from process_iter or recycled to a new process.
         if missing_active:
             for _ in range(32):
                 extra = self.job_mgr.poll_completion(0)
@@ -456,8 +541,34 @@ class ProcessMonitor(BaseMonitor):
             for pid in missing_active:
                 with self._lock:
                     still_active = pid in self._active_pids
-                if still_active and not psutil.pid_exists(pid):
+                if still_active and (not psutil.pid_exists(pid) or not self.is_safe_to_control(pid)):
                     self._record_process_exit(pid, abnormal=False)
+
+    def is_safe_to_control(self, pid: int) -> bool:
+        """Verify `pid` is a genuine session target process (not a critical OS process or recycled PID)."""
+        if pid <= 4 or pid in self._ignore_pids:
+            return False
+        with self._lock:
+            rec_ctime = self._pid_create_times.get(pid)
+            min_epoch = self._session_start_epoch - 2.0
+        try:
+            proc = psutil.Process(pid)
+            with proc.oneshot():
+                name = str(proc.name() or "")
+                try:
+                    exe_path = str(proc.exe() or "")
+                except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    exe_path = ""
+                if is_critical_os_process(pid, name, exe_path):
+                    return False
+                live_ctime = float(proc.create_time())
+                if live_ctime < min_epoch:
+                    return False
+                if rec_ctime is not None and abs(live_ctime - rec_ctime) > 2.0:
+                    return False
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            return False
 
     def get_tracked_pids(self) -> set[int]:
         with self._lock:

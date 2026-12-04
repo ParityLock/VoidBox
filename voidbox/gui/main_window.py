@@ -434,12 +434,12 @@ class VoidBoxMainWindow(QMainWindow):
 
         timeout_label = QLabel("Timeout")
         self.timeout_combo = QComboBox()
-        for label, secs in (("30 s", 30), ("60 s", 60), ("120 s", 120), ("300 s", 300), ("Unlimited", 0)):
+        for label, secs in (("Unlimited", 0), ("30 s", 30), ("60 s", 60), ("120 s", 120), ("300 s", 300)):
             self.timeout_combo.addItem(label, secs)
-        self.timeout_combo.setCurrentIndex(2)  # 120s default
+        self.timeout_combo.setCurrentIndex(0)  # Unlimited default
         self._configure_combo(
             self.timeout_combo,
-            "Automatically stop the session and export the report after this time",
+            "Automatically stop the session and export the report after this time (defaults to Unlimited)",
             min_chars=10,
         )
         timeout_label.setBuddy(self.timeout_combo)
@@ -676,6 +676,20 @@ class VoidBoxMainWindow(QMainWindow):
         self.act_show_vt_buttons.setStatusTip("Show or hide VT API Scan and VT Web buttons in Quick Actions")
         self.act_show_vt_buttons.toggled.connect(self._on_toggle_vt_buttons)
 
+        self.act_always_unlimited = settings_menu.addAction("Always Unlimited Time")
+        self.act_always_unlimited.setCheckable(True)
+        always_unlim = self._load_ui_bool("always_unlimited_timeout", True)
+        self.act_always_unlimited.setChecked(always_unlim)
+        self.act_always_unlimited.setStatusTip(
+            "Default session timeout to Unlimited on startup (you can still pick a timed limit manually per run)"
+        )
+        self.act_always_unlimited.toggled.connect(self._on_toggle_always_unlimited)
+        if always_unlim:
+            self.timeout_combo.setCurrentIndex(0)
+        else:
+            self._restore_saved_timeout()
+        self.timeout_combo.currentIndexChanged.connect(self._on_timeout_combo_changed)
+
         prot_menu = settings_menu.addMenu("Protection Rules")
         self.act_zip_bomb_guard = prot_menu.addAction("Zip-Bomb Pre-Launch Guard")
         self.act_zip_bomb_guard.setCheckable(True)
@@ -881,6 +895,32 @@ class VoidBoxMainWindow(QMainWindow):
             from voidbox.gui.vt_widget import _save_ui_settings
 
             _save_ui_settings({"show_vt_quick_buttons": bool(visible)})
+        except Exception:
+            pass
+
+    def _on_toggle_always_unlimited(self, enabled: bool) -> None:
+        self._save_ui_bool("always_unlimited_timeout", bool(enabled))
+        if enabled:
+            self.timeout_combo.setCurrentIndex(0)
+
+    def _on_timeout_combo_changed(self, _index: int) -> None:
+        if not self.act_always_unlimited.isChecked():
+            try:
+                from voidbox.gui.vt_widget import _save_ui_settings
+
+                _save_ui_settings({"last_timeout_seconds": int(self.timeout_combo.currentData() or 0)})
+            except Exception:
+                pass
+
+    def _restore_saved_timeout(self) -> None:
+        try:
+            from voidbox.gui.vt_widget import _load_ui_settings
+
+            saved = _load_ui_settings().get("last_timeout_seconds")
+            if saved is not None:
+                idx = self.timeout_combo.findData(int(saved))
+                if idx >= 0:
+                    self.timeout_combo.setCurrentIndex(idx)
         except Exception:
             pass
 

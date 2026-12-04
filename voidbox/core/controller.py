@@ -651,6 +651,8 @@ class AnalysisController:
 
         frozen_count = 0
         for pid in pids:
+            if self._process_mon is not None and not self._process_mon.is_safe_to_control(pid):
+                continue
             if suspend_process(pid):
                 frozen_count += 1
         if frozen_count > 0:
@@ -680,6 +682,8 @@ class AnalysisController:
 
         resumed_count = 0
         for pid in pids:
+            if self._process_mon is not None and not self._process_mon.is_safe_to_control(pid):
+                continue
             if resume_process(pid):
                 resumed_count += 1
         if resumed_count > 0:
@@ -724,7 +728,8 @@ class AnalysisController:
                 ok_job = False
         if self._process_mon is not None:
             for pid in list(self._process_mon.get_active_pids()):
-                terminate_process(pid, 1)
+                if self._process_mon.is_safe_to_control(pid):
+                    terminate_process(pid, 1)
         return ok_job
 
     def dump_memory_now(self) -> list[MemoryDumpResult]:
