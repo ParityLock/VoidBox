@@ -500,7 +500,6 @@ class ProcessMonitor(BaseMonitor):
         with self._lock:
             tracked_snapshot = list(self._processes.keys())
             active_snapshot = set(self._active_pids)
-            rec_ctimes = dict(self._pid_create_times)
             min_valid_epoch = self._session_start_epoch - 2.0
 
             # Pre-collect potential BFS candidates (only children/descendants of tracked PIDs)

@@ -634,7 +634,6 @@ class SnowOverlayWidget(QWidget):
 
         if ascend:
             # Supernova omnidirectional snow shockwave across the whole window!
-            burst_r = 9999.0
             for f in self._flakes:
                 dx = f.x - bx
                 dy = f.y - by
