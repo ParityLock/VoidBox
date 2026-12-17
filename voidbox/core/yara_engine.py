@@ -86,33 +86,62 @@ _META_DEF_RE = re.compile(
 )
 
 
+def _is_unescaped_char(text: str, idx: int) -> bool:
+    """Return True if text[idx] is preceded by an even number of backslashes (i.e. not escaped)."""
+    bs = 0
+    j = idx - 1
+    while j >= 0 and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return (bs % 2) == 0
+
+
 def _strip_comments(text: str) -> str:
-    # Strip block and line comments outside double-quoted strings and /regex/.
+    # Strip block and line comments outside double-quoted strings and /regex/ literals.
     out: list[str] = []
     i = 0
     n = len(text)
     in_quote = False
+    in_regex = False
     while i < n:
         ch = text[i]
-        if ch == '"' and (i == 0 or text[i - 1] != "\\"):
-            in_quote = not in_quote
+        if in_quote:
+            if ch == '"' and _is_unescaped_char(text, i):
+                in_quote = False
             out.append(ch)
             i += 1
             continue
-        if not in_quote:
-            if ch == "/" and i + 1 < n and text[i + 1] == "*":
-                end = text.find("*/", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
-                out.append(" ")
-                continue
-            if ch == "/" and i + 1 < n and text[i + 1] == "/":
-                end = text.find("\n", i + 2)
-                if end == -1:
-                    break
-                i = end
-                continue
+        if in_regex:
+            if ch == "/" and _is_unescaped_char(text, i):
+                in_regex = False
+            elif ch == "\n":
+                in_regex = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"' and _is_unescaped_char(text, i):
+            in_quote = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            end = text.find("\n", i + 2)
+            if end == -1:
+                break
+            i = end
+            continue
+        if ch == "/":
+            # Detect YARA /regex/ literal (typically preceded by `=`)
+            prev_non_ws = "".join(out).rstrip()
+            if prev_non_ws.endswith("="):
+                in_regex = True
         out.append(ch)
         i += 1
     return "".join(out)
@@ -125,7 +154,7 @@ def _extract_braced_block(text: str, open_brace_idx: int) -> tuple[str, int]:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == '"' and (i == 0 or text[i - 1] != "\\"):
+        if ch == '"' and _is_unescaped_char(text, i):
             in_quote = not in_quote
         elif not in_quote:
             if ch == "{":
@@ -153,11 +182,14 @@ def _compile_hex_pattern(hex_body: str) -> Optional[re.Pattern[bytes]]:
             inner = t[1:-1].strip()
             if "-" in inner:
                 lo_s, hi_s = inner.split("-", 1)
-                lo = int(lo_s.strip()) if lo_s.strip().isdigit() else 0
-                hi = int(hi_s.strip()) if hi_s.strip().isdigit() else 64
-                parts.append(f".{{{lo},{hi}}}".encode("ascii"))
+                lo = min(256, int(lo_s.strip())) if lo_s.strip().isdigit() else 0
+                hi = min(256, int(hi_s.strip())) if hi_s.strip().isdigit() else 64
+                if hi < lo:
+                    hi = lo
+                parts.append(f".{{{lo},{hi}}}?".encode("ascii"))
             elif inner.isdigit():
-                parts.append(f".{{{int(inner)}}}".encode("ascii"))
+                cnt = min(256, int(inner))
+                parts.append(f".{{{cnt}}}".encode("ascii"))
         elif len(t) == 2 and all(c in "0123456789abcdefABCDEF" for c in t):
             bval = bytes([int(t, 16)])
             parts.append(re.escape(bval))
@@ -251,8 +283,8 @@ def _parse_yara_source(source: str, namespace: str) -> list[_BuiltinRule]:
         if not body:
             continue
 
-        # Split body into meta / strings / condition sections
-        section_re = re.compile(r"\b(meta|strings|condition)\s*:", re.IGNORECASE)
+        # Split body into meta / strings / condition sections (line-anchored so strings like "condition:" don't split)
+        section_re = re.compile(r"^\s*(meta|strings|condition)\s*:", re.IGNORECASE | re.MULTILINE)
         matches = list(section_re.finditer(body))
         sections: dict[str, str] = {}
         for idx, sm in enumerate(matches):

@@ -627,7 +627,10 @@ def build_launch_command(config: TargetConfig) -> tuple[str, Optional[str], str]
         return cmd_line, cwd, rundll_exe
 
     cmd_exe = _resolve_system_exe("cmd")
-    cmd_line = f'"{cmd_exe}" /c "{resolved}"' + (f" {args}" if args else "")
+    if args:
+        cmd_line = f'"{cmd_exe}" /c ""{resolved}" {args}"'
+    else:
+        cmd_line = f'"{cmd_exe}" /c "{resolved}"'
     return cmd_line, cwd, cmd_exe
 
 

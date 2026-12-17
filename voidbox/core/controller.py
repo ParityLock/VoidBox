@@ -413,24 +413,26 @@ class AnalysisController:
                 self._job_mgr,
                 extra_env=extra_env or None,
             )
-            self._root_pid = pid
-            self._process_mon.register_root_pid(
-                pid,
-                name=Path(launched_exe).name,
-                exe_path=launched_exe,
-                cmdline=metadata.command_line,
-            )
+            try:
+                self._root_pid = pid
+                self._process_mon.register_root_pid(
+                    pid,
+                    name=Path(launched_exe).name,
+                    exe_path=launched_exe,
+                    cmdline=metadata.command_line,
+                )
 
-            self._start_perf = time.perf_counter()
-            self.event_bus.set_start_time(self._start_perf)
-            self.heuristics.set_initial_running_good(
-                elapsed_ms=0.0,
-                reason="Target started under pre-armed hooks with no suspicious behavior",
-            )
+                self._start_perf = time.perf_counter()
+                self.event_bus.set_start_time(self._start_perf)
+                self.heuristics.set_initial_running_good(
+                    elapsed_ms=0.0,
+                    reason="Target started under pre-armed hooks with no suspicious behavior",
+                )
 
-            resume_thread(h_thread)
-            close_handle(h_thread)
-            close_handle(h_proc)
+                resume_thread(h_thread)
+            finally:
+                close_handle(h_thread)
+                close_handle(h_proc)
 
             self.event_bus.emit(
                 EventCategory.SYSTEM,
@@ -979,10 +981,11 @@ class AnalysisController:
 
         elapsed_now = round(self.event_bus.elapsed_ms(), 2)
 
-        # Step 1: Freeze all target processes immediately
+        # Step 1: Freeze all target processes immediately (respecting PID-reuse guard)
         if self._process_mon is not None:
             for pid in sorted(self._process_mon.get_active_pids()):
-                suspend_process(pid)
+                if self._process_mon.is_safe_to_control(pid):
+                    suspend_process(pid)
             self._process_mon.mark_all_frozen()
         with self._lock:
             self._frozen = True
@@ -1247,7 +1250,6 @@ class AnalysisController:
             self._ended_iso = utc_now_iso()
             self._running = False
             self._frozen = False
-            self._stopping = False
             self._timeout_deadline_perf = None
             self._timeout_total_seconds = 0
             summary = self._build_summary_locked(running_now=False)
@@ -1267,6 +1269,7 @@ class AnalysisController:
         with self._lock:
             self._export_paths = list(written)
             self._last_summary = summary
+            self._stopping = False
             self._stopped_event.set()
         return summary
 

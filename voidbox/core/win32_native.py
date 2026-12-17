@@ -1073,8 +1073,8 @@ class JobObjectManager:
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         self.post_stop_sentinel()
+        self._closed = True
         close_handle(self._iocp)
         close_handle(self._job)
         self._iocp = 0

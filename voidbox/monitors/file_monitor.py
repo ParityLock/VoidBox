@@ -276,15 +276,16 @@ class FileMonitor(BaseMonitor):
 
     def _on_stop_signal(self) -> None:
         with self._watch_lock:
-            if self._win_stop_event:
-                set_event(self._win_stop_event)
             watches = list(self._active_watches)
+            stop_ev = self._win_stop_event
 
         for h_dir, _ in watches:
             try:
                 cancel_io_ex(h_dir, None)
             except Exception:
                 pass
+        if stop_ev:
+            set_event(stop_ev)
 
     def _run_loop(self) -> None:
         with self._watch_lock:
@@ -409,8 +410,20 @@ class FileMonitor(BaseMonitor):
                     self._active_watches = [
                         item for item in self._active_watches if item[0] != h_dir
                     ]
-            close_handle(h_io_event)
+            # Cancel pending overlapped I/O and wait for completion before closing h_dir and h_io_event
+            try:
+                cancel_io_ex(h_dir, ov)
+                dummy = wintypes.DWORD(0)
+                kernel32.GetOverlappedResult(
+                    wintypes.HANDLE(h_dir),
+                    ctypes.byref(ov),
+                    ctypes.byref(dummy),
+                    True,
+                )
+            except Exception:
+                pass
             close_handle(h_dir)
+            close_handle(h_io_event)
 
     @staticmethod
     def _post_read(

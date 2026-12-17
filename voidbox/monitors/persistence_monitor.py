@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Optional
 
 from voidbox.core.event_bus import EventBus
@@ -86,12 +87,15 @@ class PersistenceMonitor(BaseMonitor):
         self._poll_interval = poll_interval
         self._baseline_tasks: dict[str, float] = {}
         self._seen_wmi_ids: set[int] = set()
+        self._stop_ev_lock = threading.Lock()
         self._win_stop_event: int = 0
 
     def _on_stop_signal(self) -> None:
-        if self._win_stop_event:
+        with self._stop_ev_lock:
+            ev = self._win_stop_event
+        if ev:
             try:
-                set_event(self._win_stop_event)
+                set_event(ev)
             except Exception:
                 pass
 
@@ -177,8 +181,10 @@ class PersistenceMonitor(BaseMonitor):
                         )
         finally:
             wmi_sub.close()
-            if self._win_stop_event:
+            with self._stop_ev_lock:
+                ev = self._win_stop_event
+                self._win_stop_event = 0
+            if ev:
                 from voidbox.core.win32_native import close_handle
 
-                close_handle(self._win_stop_event)
-                self._win_stop_event = 0
+                close_handle(ev)

@@ -235,23 +235,34 @@ class RulesEditorDialog(QDialog):
             return
 
         try:
-            al_obj = json.loads(self.allowlist_edit.toPlainText())
-            if isinstance(al_obj, dict):
-                al_obj.setdefault("override_bundled", True)
-                al_text = json.dumps(al_obj, indent=2, ensure_ascii=False)
-            else:
-                al_text = self.allowlist_edit.toPlainText()
+            saved_any = False
+            if self.allowlist_edit.document().isModified() or not self.allowlist_path.is_file():
+                al_obj = json.loads(self.allowlist_edit.toPlainText())
+                if isinstance(al_obj, dict):
+                    if self.allowlist_edit.document().isModified():
+                        al_obj.setdefault("override_bundled", True)
+                    al_text = json.dumps(al_obj, indent=2, ensure_ascii=False)
+                else:
+                    al_text = self.allowlist_edit.toPlainText()
+                if self.allowlist_edit.document().isModified():
+                    self.allowlist_path.write_text(al_text, encoding="utf-8")
+                    self.allowlist_edit.document().setModified(False)
+                    saved_any = True
 
-            cr_obj = json.loads(self.community_edit.toPlainText())
-            if isinstance(cr_obj, dict):
-                cr_obj.setdefault("override_bundled", True)
-                cr_text = json.dumps(cr_obj, indent=2, ensure_ascii=False)
-            else:
-                cr_text = self.community_edit.toPlainText()
+            if self.community_edit.document().isModified():
+                cr_obj = json.loads(self.community_edit.toPlainText())
+                if isinstance(cr_obj, dict):
+                    cr_obj.setdefault("override_bundled", True)
+                    cr_text = json.dumps(cr_obj, indent=2, ensure_ascii=False)
+                else:
+                    cr_text = self.community_edit.toPlainText()
+                self.community_path.write_text(cr_text, encoding="utf-8")
+                self.community_edit.document().setModified(False)
+                saved_any = True
 
-            self.allowlist_path.write_text(al_text, encoding="utf-8")
-            self.community_path.write_text(cr_text, encoding="utf-8")
-            self.custom_yara_path.write_text(self.yara_edit.toPlainText(), encoding="utf-8")
+            if self.yara_edit.document().isModified() or not saved_any:
+                self.custom_yara_path.write_text(self.yara_edit.toPlainText(), encoding="utf-8")
+                self.yara_edit.document().setModified(False)
         except Exception as exc:
             QMessageBox.critical(self, "Save Error", f"Failed to write rule files:\n{exc}")
             return

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
@@ -558,12 +559,15 @@ class EvasionAndEventLogMonitor(BaseMonitor):
         self._wevtutil_missing = False
         self._seen_record_ids: set[tuple[str, str]] = set()
         self._seen_record_order: deque[tuple[str, str]] = deque()
+        self._stop_ev_lock = threading.Lock()
         self._win_stop_event: int = 0
 
     def _on_stop_signal(self) -> None:
-        if self._win_stop_event:
+        with self._stop_ev_lock:
+            ev = self._win_stop_event
+        if ev:
             try:
-                set_event(self._win_stop_event)
+                set_event(ev)
             except Exception:
                 pass
 
@@ -624,9 +628,11 @@ class EvasionAndEventLogMonitor(BaseMonitor):
         finally:
             for sub, _ in wevt_subs:
                 sub.close()
-            if self._win_stop_event:
-                close_handle(self._win_stop_event)
+            with self._stop_ev_lock:
+                ev = self._win_stop_event
                 self._win_stop_event = 0
+            if ev:
+                close_handle(ev)
 
     def _check_processes(self) -> None:
         try:

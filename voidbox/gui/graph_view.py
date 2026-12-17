@@ -368,9 +368,11 @@ class BehaviorMapWidget(QWidget):
             else:
                 # Refresh label/subtitle/severity in place while keeping the user's node position
                 if (
-                    existing.node_data.get("subtitle") != nd.get("subtitle")
+                    existing.node_data.get("label") != nd.get("label")
+                    or existing.node_data.get("subtitle") != nd.get("subtitle")
                     or existing.node_data.get("severity") != nd.get("severity")
                     or existing.node_data.get("mitre") != nd.get("mitre")
+                    or existing.node_data.get("details") != nd.get("details")
                 ):
                     existing.node_data = nd
                     existing.update()

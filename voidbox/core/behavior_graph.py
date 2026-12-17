@@ -10,6 +10,7 @@ Used both by:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import Any
@@ -25,6 +26,12 @@ _SEVERITY_RANK = {
     "GOOD": 1,
     "INFO": 0,
 }
+
+
+def _stable_id(prefix: str, key: str) -> str:
+    """Deterministic content-based node ID so live Behavior Map updates never collide or steal edges."""
+    digest = hashlib.sha1((key or "").encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"{prefix}:{digest}"
 
 
 def _defang_ip(ip: str) -> str:
@@ -264,7 +271,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_files.add(norm)
         file_count += 1
-        nid = f"file:{file_count}"
+        nid = _stable_id("file", norm)
         file_node_by_path[norm] = nid
         is_drop = bool((ev.details or {}).get("dropped_exec"))
         action_lbl = "drops" if is_drop else (ev.action.replace("FILE_", "").lower() or "writes")
@@ -295,7 +302,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
                 continue
             seen_files.add(norm)
             file_count += 1
-            nid = f"file:{file_count}"
+            nid = _stable_id("file", norm)
             file_node_by_path[norm] = nid
             add_node(
                 nid,
@@ -320,7 +327,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_regs.add(rkey.lower())
         reg_count += 1
-        nid = f"reg:{reg_count}"
+        nid = _stable_id("reg", rkey.lower())
         short_key = rkey.split("\\")[-1] if "\\" in rkey else rkey
         add_node(
             nid,
@@ -345,7 +352,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_net.add(key)
         net_count += 1
-        nid = f"net:{net_count}"
+        nid = _stable_id("net", key)
         def_ip = _defang_ip(conn.remote_ip)
         def_dom = _defang_domain(conn.domain) if conn.domain else ""
         lbl = f"{def_dom or def_ip}:{conn.remote_port}"
@@ -386,7 +393,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_net.add(key)
         net_count += 1
-        nid = f"net:{net_count}"
+        nid = _stable_id("net", key)
         def_sni = _defang_domain(sni)
         matched_pid = conn_pid_by_ip.get(rip)
         add_node(
@@ -430,7 +437,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_net.add(key)
         net_count += 1
-        nid = f"net:{net_count}"
+        nid = _stable_id("net", key)
         def_host = _defang_domain(host) if host else _defang_ip("127.0.0.1")
         add_node(
             nid,
@@ -460,7 +467,7 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
             continue
         seen_dns.add(dom)
         dns_count += 1
-        nid = f"dns:{dns_count}"
+        nid = _stable_id("dns", dom)
         def_dom = _defang_domain(dom)
         ips = [_defang_ip(ip) for ip in dq.resolved_ips[:4]]
         is_unattributed = dq.pid is None
@@ -500,6 +507,8 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
     clip_count = 0
     for ev in summary.events:
         if ev.category == EventCategory.EVASION and ev.action in ("CLIPBOARD_CRYPTO_SWAP", "CLIPBOARD_SUSPICIOUS_CMD"):
+            if clip_count >= 10:
+                break
             clip_count += 1
             nid = f"clip:{clip_count}"
             add_node(
@@ -516,9 +525,9 @@ def build_behavior_graph(summary: SessionSummary) -> dict[str, Any]:
 
     # 8. YARA Signature Matches (Layer = detection_layer)
     for idx, ym in enumerate(summary.yara_matches[:20], start=1):
-        nid = f"yara:{idx}"
         rname = str(ym.get("rule_name") or f"YARA_{idx}")
         tgt = str(ym.get("target") or "")
+        nid = _stable_id("yara", f"{rname}|{tgt}|{ym.get('source_type', 'file')}")
         sev = str(ym.get("severity") or "HIGH").upper()
         mitre = str(ym.get("mitre_id") or "T1027")
         add_node(

@@ -2,6 +2,18 @@
 
 All notable changes to VoidBox are documented in this file.
 
+## [1.6.0] - 2026-12-17
+
+### Added & Improved
+- **Non-Blocking Self-Updater (`Update Now` -> Status-Bar Progress -> `Restart to vX.Y.Z`) & Rich Text Release Notes (`voidbox/core/update_checker.py`, `voidbox/gui/main_window.py`)**: Added an `Update Now` flow with themed Rich Text Markdown rendering (`QTextBrowser` supporting headings, nested bold + inline code badges, and lists across `Dark Legacy`, `Full Dark OLED`, and `Light` themes). Downloads run cleanly in the background with a compact bottom status-bar progress pill and a Chrome/VS Code-style `Restart to Update` button. Verifies HTTPS GitHub hosts, `SHA256SUMS.txt` checksums, and Zip-Slip safety, preserves `Samples/`, `Reports/`, and `Sandbox_Runner.wsb`, and uses clean `git pull --ff-only` for git checkouts (never downloading `.exe` over source repos).
+- **Drag & Drop Sample Loading & Instant SHA-256 Preview (`voidbox/gui/main_window.py`)**: Drop any executable or script directly onto the VoidBox window to load it into `Target & Launch`, with instant pre-launch SHA-256 hash display and one-click `Copy SHA-256`.
+- **Organized `Settings -> Themes -> Winter` Submenu, Calm Background Snow & Animated Disabled-Button Frostbite (`voidbox/gui/main_window.py`, `voidbox/gui/snow_overlay.py`)**: Grouped all seasonal options under `Settings -> Themes -> Winter`, switched default snowfall to calm background snow (with opt-in `Accumulate on UI`), tightened `Target & Launch` input row spacing, and added unique randomized crystalline diagonal corner frostbite across disabled buttons (already frozen on startup, with smooth fade-in/out on state transitions and enhanced freezing on `Start Analysis` while running).
+
+### Fixed (Full Codebase Bug Audit since v1.0.0)
+- **Non-Admin Network Monitoring Fallback (`voidbox/monitors/network_monitor.py`)**: Fixed per-PID `psutil.Process(pid).net_connections()` fallback where missing `.pid` attributes caused 100% of non-admin fallback connections to be silently dropped.
+- **Live Process CPU% & Dormancy-Wakeup Detection (`voidbox/monitors/process_monitor.py`)**: Cached `psutil.Process` instances per tracked PID so `cpu_percent(interval=None)` reports real CPU usage instead of staying stuck at `0.0%`.
+- **Stability, Security & Edge-Case Hardening**: Added `chcp 65001` UTF-8 support for Cyrillic paths in the self-updater helper, guarded truncated PE32+ binaries against `struct.error` (`pe_inspector.py`), enforced `is_safe_to_control(pid)` in Kill-Switch tamper freeze and fixed handle/lifecycle races (`controller.py`, `win32_native.py`), added retry logic for momentarily locked clipboards (`clipboard_monitor.py`), fixed `.venv` Python resolution in `.wsb` generation and Explorer Context Menu (`wsb_generator.py`, `context_menu_setup.py`), switched `ui_settings.json` / `vt_cache.json` to atomic lock-guarded writes (`vt_widget.py`), stopped VT ring timer leak on close, prevented deleted-dialog-button crashes and stuck RMB Black Hole in `snow_overlay.py`, added thread-safe `_safe_emit` guards on window close (`main_window.py`), capped clipboard graph nodes at 10 (`behavior_graph.py`), and made `FakeNetSimulator` request threads daemonic.
+
 ## [1.5.5] - 2026-12-04
 
 ### Added & Improved (Winter Season Update)

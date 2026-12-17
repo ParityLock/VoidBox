@@ -142,8 +142,13 @@ def inspect_pe_deep(
     is_pe64 = magic == 0x20B
     arch = "x64 (PE32+)" if is_pe64 else ("x86 (PE32)" if magic == 0x10B else f"0x{magic:x}")
 
-    dd_base = opt_off + (112 if is_pe64 else 96)
-    num_rva = struct.unpack_from("<I", data, dd_base - 4)[0] if dd_base >= 4 else 0
+    min_opt = 112 if is_pe64 else 96
+    dd_base = opt_off + min_opt
+    num_rva = (
+        struct.unpack_from("<I", data, dd_base - 4)[0]
+        if (opt_size >= min_opt and dd_base <= len(data) and dd_base >= 4)
+        else 0
+    )
 
     def _get_dd(index: int) -> tuple[int, int]:
         if index >= num_rva or dd_base + (index + 1) * 8 > len(data):

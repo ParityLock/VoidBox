@@ -1900,6 +1900,96 @@ rule Unsupported_PE_Module_FailClosed {
             self.assertNotIn(forbidden, tracked)
             self.assertNotIn(forbidden, job.assigned)
 
+    def test_v160_self_updater_security_and_winter_submenu(self) -> None:
+        """Self-updater validates HTTPS GitHub hosts, SHA256SUMS, Zip-Slip, helper script, and Winter submenu."""
+        import zipfile
+        from unittest.mock import patch
+        from PyQt5.QtWidgets import QApplication
+        from voidbox.core.update_checker import (
+            build_update_helper_script,
+            is_trusted_github_url,
+            parse_sha256sums,
+            safe_extract_zip,
+        )
+        from voidbox.gui.main_window import VoidBoxMainWindow, _markdown_to_themed_html
+
+        # 0. Rich Text Markdown renderer for update dialog (escapes XSS & renders nested bold+code)
+        rich_html = _markdown_to_themed_html(
+            "## [1.6.0] - 2026-12-04\n### Added\n- **One-Click (`Update Now`)**: verified `SHA256SUMS.txt`\n<script>alert(1)</script>\n",
+            "full_dark",
+        )
+        self.assertIn("<h3", rich_html)
+        self.assertIn("<h4", rich_html)
+        self.assertIn("<b>One-Click (<code", rich_html)
+        self.assertNotIn("**", rich_html)
+        self.assertIn("<ul ", rich_html)
+        self.assertNotIn("<script>", rich_html)
+        self.assertIn("&lt;script&gt;", rich_html)
+
+        # 1. Trusted host allowlist
+        self.assertTrue(is_trusted_github_url("https://github.com/ParityLock/VoidBox/releases/download/v1.6.0/VoidBox-v1.6.0-windows-x64.zip"))
+        self.assertTrue(is_trusted_github_url("https://objects.githubusercontent.com/github-production-release-asset/123"))
+        self.assertFalse(is_trusted_github_url("http://github.com/ParityLock/VoidBox/releases/download/v1.6.0/a.zip"))
+        self.assertFalse(is_trusted_github_url("https://evil.example.com/VoidBox.zip"))
+
+        # 2. SHA256SUMS parser
+        sample_sums = (
+            "a" * 64 + "  VoidBox-v1.6.0-windows-x64.zip\n"
+            + "b" * 64 + "  VoidBox.exe\n"
+        )
+        parsed = parse_sha256sums(sample_sums)
+        self.assertEqual(parsed["voidbox-v1.6.0-windows-x64.zip"], "a" * 64)
+        self.assertEqual(parsed["voidbox.exe"], "b" * 64)
+
+        # 3. Safe ZIP extraction + Zip-Slip block
+        good_zip = self.tmp_path / "good.zip"
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr("VoidBox.exe", b"MZtest")
+        out_dir = self.tmp_path / "stage_good"
+        safe_extract_zip(good_zip, out_dir)
+        self.assertTrue((out_dir / "VoidBox.exe").is_file())
+
+        bad_zip = self.tmp_path / "zipslip.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zf.writestr("../../escaped.txt", b"nope")
+        with self.assertRaises(ValueError):
+            safe_extract_zip(bad_zip, self.tmp_path / "stage_bad")
+
+        # 4. Helper batch script generation
+        work_root = self.tmp_path / "upd_work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        bat = build_update_helper_script(
+            staging_dir=out_dir,
+            target_dir=self.tmp_path / "app_dir",
+            work_root=work_root,
+            current_pid=12345,
+            relaunch_cmd=[str(self.tmp_path / "app_dir" / "VoidBox.exe")],
+        )
+        bat_txt = bat.read_text(encoding="utf-8")
+        self.assertIn("set PID=12345", bat_txt)
+        self.assertIn("/XD Samples Reports", bat_txt)
+        self.assertIn("Sandbox_Runner.wsb", bat_txt)
+        self.assertIn("VoidBox.exe", bat_txt)
+
+        # 5. Settings -> Themes -> Winter submenu structure & calm background default
+        app = QApplication.instance() or QApplication([])
+        ctrl = AnalysisController()
+        with patch("voidbox.gui.vt_widget._load_ui_settings", return_value={}):
+            win = VoidBoxMainWindow(ctrl)
+            try:
+                winter_actions = [a.text() for a in win._winter_menu.actions() if a.text()]
+                self.assertIn("Winter Snowfall", winter_actions)
+                self.assertIn("Faster Snow", winter_actions)
+                self.assertIn("Mouse Wind", winter_actions)
+                self.assertIn("Accumulate on UI", winter_actions)
+                self.assertIn("Accumulate on All Controls", winter_actions)
+                self.assertIn("RMB Black Hole", winter_actions)
+                self.assertFalse(win.act_snow_accumulate.isChecked())
+                self.assertFalse(win.act_snow_all_controls.isEnabled())
+            finally:
+                win.close()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

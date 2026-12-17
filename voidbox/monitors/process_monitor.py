@@ -234,6 +234,7 @@ class ProcessMonitor(BaseMonitor):
         self._tracked_pids: set[int] = set()
         self._active_pids: set[int] = set()
         self._pid_create_times: dict[int, float] = {}
+        self._cpu_proc_cache: dict[int, psutil.Process] = {}
         self._processes: dict[int, ProcessInfo] = {}
         self._root_registered: bool = False
         self._all_exited_notified: bool = False
@@ -369,12 +370,20 @@ class ProcessMonitor(BaseMonitor):
         is_new = False
 
         with self._lock:
+            old_ctime = self._pid_create_times.get(pid)
             if q_ctime is not None:
                 self._pid_create_times[pid] = q_ctime
             else:
                 self._pid_create_times.setdefault(pid, time.time())
             existing = self._processes.get(pid)
-            if existing is not None:
+            reused_in_job = (
+                existing is not None
+                and (
+                    existing.status in ("exited", "killed")
+                    or (q_ctime is not None and old_ctime is not None and abs(q_ctime - old_ctime) > 2.0)
+                )
+            )
+            if existing is not None and not reused_in_job:
                 if existing.ppid == 0 and q_ppid:
                     existing.ppid = q_ppid
                 if (not existing.name or existing.name.startswith("pid_")) and resolved_name:
@@ -384,6 +393,8 @@ class ProcessMonitor(BaseMonitor):
                 if not existing.cmdline and q_cmd:
                     existing.cmdline = q_cmd
                 return
+            if reused_in_job:
+                self._cpu_proc_cache.pop(pid, None)
 
             now_ms = round(self.event_bus.elapsed_ms(), 2)
             proc_info = ProcessInfo(
@@ -532,9 +543,16 @@ class ProcessMonitor(BaseMonitor):
             cpu_val: Optional[float] = None
             if pid in active_snapshot:
                 try:
-                    cpu_val = round(float(psutil.Process(pid).cpu_percent(interval=None)), 1)
+                    p_obj = self._cpu_proc_cache.get(pid)
+                    if p_obj is None:
+                        p_obj = psutil.Process(pid)
+                        self._cpu_proc_cache[pid] = p_obj
+                    cpu_val = round(float(p_obj.cpu_percent(interval=None)), 1)
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    self._cpu_proc_cache.pop(pid, None)
                     cpu_val = None
+            else:
+                self._cpu_proc_cache.pop(pid, None)
             tracked_details[pid] = (q_ppid, q_name, q_exe, q_cmd, q_ctime, cpu_val)
 
         candidate_details: dict[int, tuple[int, str, str, str, Optional[float]]] = {}

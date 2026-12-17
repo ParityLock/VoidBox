@@ -109,22 +109,31 @@ def _load_ui_settings() -> dict[str, Any]:
     return {}
 
 
+_SETTINGS_IO_LOCK = threading.Lock()
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(str(tmp_path), str(path))
+
+
 def _save_ui_settings(updates: dict[str, Any]) -> None:
     try:
-        data = _load_ui_settings()
-        data.update(updates)
-        p = _ui_settings_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        with _SETTINGS_IO_LOCK:
+            data = _load_ui_settings()
+            data.update(updates)
+            _atomic_write_json(_ui_settings_path(), data)
     except Exception:
         pass
 
 
 def load_vt_api_key() -> str:
-    env_key = os.environ.get("VT_API_KEY", "").strip()
-    if env_key:
-        return env_key
-    return str(_load_ui_settings().get("vt_api_key", "")).strip()
+    saved = str(_load_ui_settings().get("vt_api_key", "")).strip()
+    if saved:
+        return saved
+    return os.environ.get("VT_API_KEY", "").strip()
 
 
 def save_vt_api_key(api_key: str) -> None:
@@ -191,31 +200,31 @@ def save_cached_vt_result(sha256: str, result: dict[str, Any]) -> None:
     if not key or result.get("status") != "found":
         return
     try:
-        p = _vt_cache_path()
-        cache: dict[str, Any] = {}
-        if p.is_file():
-            try:
-                loaded = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cache = loaded
-            except Exception:
-                cache = {}
-        now = time.time()
-        # Prune expired entries and cap cache size
-        pruned = {
-            k: v
-            for k, v in cache.items()
-            if isinstance(v, dict) and (now - float(v.get("cached_at", 0.0))) <= VT_CACHE_TTL_SECONDS * 2
-        }
-        clean_res = dict(result)
-        clean_res["from_cache"] = False
-        pruned[key] = {"cached_at": now, "result": clean_res}
-        if len(pruned) > 200:
-            oldest_keys = sorted(pruned.keys(), key=lambda k: float(pruned[k].get("cached_at", 0.0)))[:-200]
-            for ok in oldest_keys:
-                pruned.pop(ok, None)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(pruned, indent=2), encoding="utf-8")
+        with _SETTINGS_IO_LOCK:
+            p = _vt_cache_path()
+            cache: dict[str, Any] = {}
+            if p.is_file():
+                try:
+                    loaded = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        cache = loaded
+                except Exception:
+                    cache = {}
+            now = time.time()
+            # Prune expired entries and cap cache size
+            pruned = {
+                k: v
+                for k, v in cache.items()
+                if isinstance(v, dict) and (now - float(v.get("cached_at", 0.0))) <= VT_CACHE_TTL_SECONDS * 2
+            }
+            clean_res = dict(result)
+            clean_res["from_cache"] = False
+            pruned[key] = {"cached_at": now, "result": clean_res}
+            if len(pruned) > 200:
+                oldest_keys = sorted(pruned.keys(), key=lambda k: float(pruned[k].get("cached_at", 0.0)))[:-200]
+                for ok in oldest_keys:
+                    pruned.pop(ok, None)
+            _atomic_write_json(p, pruned)
     except Exception:
         pass
 
@@ -1116,6 +1125,10 @@ class VirusTotalMiniWindow(QWidget):
             self._elapsed_timer.stop()
         except Exception:
             pass
+        try:
+            self.ring._spin_timer.stop()
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def _safe_emit_sha(self, token: int, sha: str) -> None:
@@ -1357,12 +1370,14 @@ class VirusTotalMiniWindow(QWidget):
             self.setWindowTitle(f"{self._filename} - VirusTotal | Scanning")
             self.ring.set_result("loading", label="SCAN")
             self.status_label.setText("Uploaded! Still scanning -- click Open VirusTotal")
+            self.tools_row_widget.setVisible(bool(self._sha256))
             if self.btn_notify.isChecked():
                 _flash_taskbar_orange(self)
         else:
             self.setWindowTitle(f"{self._filename} - VirusTotal | {msg}")
             self.ring.set_result("error", label="ERR")
             self.status_label.setText(msg or "Lookup failed")
+            self.tools_row_widget.setVisible(bool(self._sha256))
             if self.btn_notify.isChecked():
                 _flash_taskbar_orange(self)
 
@@ -1371,6 +1386,9 @@ class VirusTotalMiniWindow(QWidget):
         self.btn_toggle_engines.setText("All Engines" if checked else "Flagged Only")
         if self._last_result.get("status") == "found":
             self._render_engine_table()
+            if not self.results_table.isVisible():
+                self.results_table.setVisible(True)
+                self.resize(_EXPANDED_SIZE[0], _EXPANDED_SIZE[1])
 
     def _on_copy_sha(self) -> None:
         if not self._sha256:

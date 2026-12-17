@@ -166,10 +166,19 @@ class FakeNetSimulator(BaseMonitor):
             srv = ThreadingHTTPServer(("127.0.0.1", self._preferred_port), _DecoyHandler)
         except OSError:
             srv = ThreadingHTTPServer(("127.0.0.1", 0), _DecoyHandler)
+        srv.daemon_threads = True
 
         self._server = srv
         self._bound_port = int(srv.server_address[1])
         self._ready_event.set()
+        if self._stop_event.is_set():
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+            self._server = None
+            self._bound_port = 0
+            return
         self.event_bus.emit(
             EventCategory.NETWORK,
             Severity.INFO,

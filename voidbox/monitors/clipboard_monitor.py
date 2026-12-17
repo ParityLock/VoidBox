@@ -185,21 +185,37 @@ class ClipboardMonitor(BaseMonitor):
             self._last_crypto = detect_crypto_addresses(initial)
         self._ready_event.set()
 
+        retry_seq = -1
+        retry_count = 0
         while not self._stop_event.is_set():
             seq = _get_clipboard_sequence_number()
             if seq != self._last_seq:
-                self._last_seq = seq
-                self._handle_change()
+                if self._handle_change():
+                    self._last_seq = seq
+                    retry_seq = -1
+                    retry_count = 0
+                else:
+                    if retry_seq == seq:
+                        retry_count += 1
+                    else:
+                        retry_seq = seq
+                        retry_count = 1
+                    if retry_count >= 5:
+                        self._last_seq = seq
+                        retry_seq = -1
+                        retry_count = 0
             self._stop_event.wait(timeout=self._poll_interval)
 
-    def _handle_change(self) -> None:
+    def _handle_change(self) -> bool:
         owner_pid = _get_clipboard_owner_pid()
         if owner_pid is not None and owner_pid in self._own_pids:
-            return
+            return True
 
         new_text = _read_clipboard_unicode_text()
-        if new_text is None or new_text == self._last_text:
-            return
+        if new_text is None:
+            return False
+        if new_text == self._last_text:
+            return True
 
         tracked = self._get_tracked_pids()
         is_target_owner = owner_pid is not None and owner_pid in tracked
@@ -268,6 +284,7 @@ class ClipboardMonitor(BaseMonitor):
                     "owner_pid": owner_pid,
                 },
             )
+        return True
 
         self._last_text = new_text
         self._last_crypto = new_crypto

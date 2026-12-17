@@ -17,10 +17,19 @@ def _default_voidbox_dir() -> str:
 
 def _default_python_dir() -> str:
     if not is_frozen():
-        return str(Path(sys.executable).resolve().parent)
+        cand = Path(sys.executable).resolve().parent
+        if (cand / "Lib").is_dir():
+            return str(cand)
+        base_pref = Path(getattr(sys, "base_prefix", sys.prefix)).resolve()
+        if (base_pref / "Lib").is_dir():
+            return str(base_pref)
+        return str(cand)
     py_exe = shutil.which("python") or shutil.which("py")
     if py_exe:
-        return str(Path(py_exe).resolve().parent)
+        cand = Path(py_exe).resolve().parent
+        if (cand / "Lib").is_dir():
+            return str(cand)
+        return str(cand)
     return r"C:\VoidBoxPython"
 
 

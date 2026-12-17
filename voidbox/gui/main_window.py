@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ from PyQt5.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -38,6 +40,7 @@ from PyQt5.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -180,10 +183,112 @@ def _format_metadata_text(metadata: Optional[TargetMetadata]) -> str:
     return "\n".join(lines)
 
 
+def _markdown_to_themed_html(md_text: str, theme_id: str = "dark") -> str:
+    """Safely convert Markdown release notes into themed rich HTML for QTextBrowser."""
+    tid = (theme_id or "dark").strip().lower()
+    if tid == "light":
+        fg = "#111827"
+        muted = "#4b5563"
+        h_fg = "#1d4ed8"
+        code_bg = "#e5e7eb"
+        code_fg = "#1f2937"
+        border_col = "#cbd5e1"
+    elif tid in ("full_dark", "oled"):
+        fg = "#f3f4f6"
+        muted = "#9ca3af"
+        h_fg = "#60a5fa"
+        code_bg = "#161b22"
+        code_fg = "#93c5fd"
+        border_col = "#1e293b"
+    else:
+        fg = "#e6e9ef"
+        muted = "#9ca3af"
+        h_fg = "#7dd3fc"
+        code_bg = "#1e2636"
+        code_fg = "#93c5fd"
+        border_col = "#2b364a"
+
+    def _format_inline(raw: str) -> str:
+        esc = html.escape(raw)
+        code_spans: list[str] = []
+
+        def _store_code(m: re.Match[str]) -> str:
+            idx = len(code_spans)
+            code_spans.append(
+                f'<code style="background:{code_bg}; color:{code_fg}; '
+                f'font-family:Consolas,monospace; padding:1px 4px; border-radius:3px;">{m.group(1)}</code>'
+            )
+            return f"\x00CODE{idx}\x00"
+
+        txt = re.sub(r"`([^`]+)`", _store_code, esc)
+        txt = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", txt)
+        for idx, span in enumerate(code_spans):
+            txt = txt.replace(f"\x00CODE{idx}\x00", span)
+        return txt
+
+    out: list[str] = [
+        f'<html><body style="color:{fg}; font-family:\'Segoe UI\',sans-serif; font-size:9.5pt; line-height:1.45;">'
+    ]
+    in_list = False
+    for raw_line in (md_text or "").splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            continue
+        if stripped.startswith("### "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(
+                f'<h4 style="color:{muted}; margin:8px 0 4px 0; font-size:9.5pt;">'
+                f"{_format_inline(stripped[4:].strip())}</h4>"
+            )
+            continue
+        if stripped.startswith("## "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(
+                f'<h3 style="color:{h_fg}; border-bottom:1px solid {border_col}; '
+                f'padding-bottom:3px; margin:10px 0 6px 0; font-size:10.5pt;">'
+                f"{_format_inline(stripped[3:].strip())}</h3>"
+            )
+            continue
+        if stripped.startswith("# "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(
+                f'<h3 style="color:{h_fg}; margin:10px 0 6px 0; font-size:11pt;">'
+                f"{_format_inline(stripped[2:].strip())}</h3>"
+            )
+            continue
+        if stripped.startswith("- ") or stripped.startswith("* "):
+            if not in_list:
+                out.append('<ul style="margin:4px 0 6px 16px; padding-left:4px;">')
+                in_list = True
+            out.append(f'<li style="margin:3px 0;">{_format_inline(stripped[2:].strip())}</li>')
+            continue
+
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+        out.append(f'<p style="margin:4px 0;">{_format_inline(stripped)}</p>')
+
+    if in_list:
+        out.append("</ul>")
+    out.append("</body></html>")
+    return "\n".join(out)
+
+
 class VoidBoxMainWindow(QMainWindow):
     """Primary dark cybersecurity GUI for controlling VoidBox and viewing live telemetry."""
 
     _update_check_done = pyqtSignal(dict, bool)
+    _update_dl_progress = pyqtSignal(int, int, str)
+    _update_dl_done = pyqtSignal(dict)
     _stop_done = pyqtSignal(object, str)
     _dump_done = pyqtSignal(list, str)
 
@@ -194,6 +299,7 @@ class VoidBoxMainWindow(QMainWindow):
         self.setWindowTitle("VoidBox - Sandboxed Behavioral Analyzer")
         self.resize(1360, 860)
         self.setMinimumSize(1080, 700)
+        self.setAcceptDrops(True)
         self.setStyleSheet(get_active_qss())
         for base_dir in (get_meipass_dir(), get_app_dir()):
             if base_dir is not None:
@@ -226,8 +332,15 @@ class VoidBoxMainWindow(QMainWindow):
         self._was_running_poll: bool = False
         self._map_poll_ticks: int = 0
         self._vt_windows: list[Any] = []
+        self._closed: bool = False
         self._stop_in_progress: bool = False
         self._dump_in_progress: bool = False
+        self._update_downloading: bool = False
+        self._update_cancel_requested: bool = False
+        self._staged_update: Optional[dict[str, Any]] = None
+        self._update_target_version: str = ""
+        self._update_release_url: str = ""
+        self._current_target_sha256: str = ""
         self._net_cache: tuple[list[NetworkConnInfo], list[DnsQueryInfo], list[dict[str, Any]], list[dict[str, Any]]] = ([], [], [], [])
 
         self._build_ui()
@@ -240,6 +353,7 @@ class VoidBoxMainWindow(QMainWindow):
         )
         self.snow_overlay.set_light_theme(get_active_theme() == "light")
         self.snow_overlay.set_frostbite_widget(self.btn_start)
+        self.snow_overlay.set_accumulate_enabled(self.act_snow_accumulate.isChecked())
         self.snow_overlay.set_faster_snow(self.act_faster_snow.isChecked())
         self.snow_overlay.set_mouse_wind_enabled(self.act_mouse_wind.isChecked())
         self.snow_overlay.set_blackhole_enabled(self.act_blackhole_snow.isChecked())
@@ -254,6 +368,8 @@ class VoidBoxMainWindow(QMainWindow):
         self._poll_timer.start()
 
         self._update_check_done.connect(self._on_update_check_done)
+        self._update_dl_progress.connect(self._on_bg_update_progress)
+        self._update_dl_done.connect(self._on_bg_update_finished)
         self._stop_done.connect(self._on_stop_finished)
         self._dump_done.connect(self._on_dump_finished)
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and self._load_ui_bool("check_updates_on_startup", True):
@@ -418,9 +534,41 @@ class VoidBoxMainWindow(QMainWindow):
 
         self._build_menu_bar()
 
-        # Status Bar
+        # Status Bar (with non-blocking Chrome/VSCode-style background update pill)
         status_bar = QStatusBar()
         self.setStatusBar(status_bar)
+
+        self._update_tray = QWidget()
+        ut_lay = QHBoxLayout(self._update_tray)
+        ut_lay.setContentsMargins(4, 0, 8, 0)
+        ut_lay.setSpacing(6)
+        self._update_tray_label = QLabel("")
+        self._update_tray_label.setObjectName("MutedLabel")
+        self._update_tray_bar = QProgressBar()
+        self._update_tray_bar.setRange(0, 100)
+        self._update_tray_bar.setValue(0)
+        self._update_tray_bar.setFixedWidth(115)
+        self._update_tray_bar.setFixedHeight(14)
+        self._update_tray_bar.setTextVisible(False)
+        self._btn_update_restart = QPushButton("Restart to Update")
+        self._btn_update_restart.setObjectName("PrimaryButton")
+        self._btn_update_restart.setFixedHeight(22)
+        self._btn_update_restart.setCursor(Qt.PointingHandCursor)
+        self._btn_update_restart.setToolTip("Apply the downloaded update and restart VoidBox into the new version")
+        self._btn_update_restart.clicked.connect(self._on_restart_to_update_clicked)
+        self._btn_update_restart.setVisible(False)
+        self._btn_update_cancel = QPushButton("Cancel")
+        self._btn_update_cancel.setFixedHeight(22)
+        self._btn_update_cancel.setCursor(Qt.PointingHandCursor)
+        self._btn_update_cancel.setToolTip("Cancel the ongoing update download or dismiss the update bar")
+        self._btn_update_cancel.clicked.connect(self._on_cancel_or_dismiss_update)
+        ut_lay.addWidget(self._update_tray_label)
+        ut_lay.addWidget(self._update_tray_bar)
+        ut_lay.addWidget(self._btn_update_restart)
+        ut_lay.addWidget(self._btn_update_cancel)
+        self._update_tray.setVisible(False)
+        status_bar.addPermanentWidget(self._update_tray)
+
         self.session_status_label = QLabel("Session: (none)")
         self.session_status_label.setObjectName("MutedLabel")
         self.session_status_label.setToolTip("Identifier of the current analysis session")
@@ -660,7 +808,8 @@ class VoidBoxMainWindow(QMainWindow):
             self._theme_action_group.addAction(act)
             self._theme_actions[theme_id] = act
         themes_menu.addSeparator()
-        self.act_winter_snowfall = themes_menu.addAction("Winter Snowfall")
+        self._winter_menu = themes_menu.addMenu("Winter")
+        self.act_winter_snowfall = self._winter_menu.addAction("Winter Snowfall")
         self.act_winter_snowfall.setCheckable(True)
         snow_default = self._load_ui_bool("winter_snowfall_enabled", is_winter_season())
         self.act_winter_snowfall.setChecked(snow_default)
@@ -668,31 +817,42 @@ class VoidBoxMainWindow(QMainWindow):
             "Toggle interactive winter snowfall (auto-enabled Nov 15 - Mar 15 unless turned off)"
         )
         self.act_winter_snowfall.toggled.connect(self._on_toggle_winter_snowfall)
+        self._winter_menu.addSeparator()
 
-        self.act_faster_snow = themes_menu.addAction("Faster Snow")
+        self.act_faster_snow = self._winter_menu.addAction("Faster Snow")
         self.act_faster_snow.setCheckable(True)
         self.act_faster_snow.setChecked(self._load_ui_bool("winter_snowfall_faster", False))
         self.act_faster_snow.setEnabled(snow_default)
         self.act_faster_snow.setStatusTip("Increase snowfall speed and flake density (default is calm slow snow)")
         self.act_faster_snow.toggled.connect(self._on_toggle_faster_snow)
 
-        self.act_mouse_wind = themes_menu.addAction("Mouse Wind")
+        self.act_mouse_wind = self._winter_menu.addAction("Mouse Wind")
         self.act_mouse_wind.setCheckable(True)
         self.act_mouse_wind.setChecked(self._load_ui_bool("winter_snowfall_mouse_wind", True))
         self.act_mouse_wind.setEnabled(snow_default)
         self.act_mouse_wind.setStatusTip("Subtle micro-breeze when your cursor brushes near snowflakes or snow mounds")
         self.act_mouse_wind.toggled.connect(self._on_toggle_mouse_wind)
 
-        self.act_snow_all_controls = themes_menu.addAction("Accumulate on All Controls")
+        self.act_snow_accumulate = self._winter_menu.addAction("Accumulate on UI")
+        self.act_snow_accumulate.setCheckable(True)
+        acc_default = self._load_ui_bool("winter_snowfall_accumulate", False)
+        self.act_snow_accumulate.setChecked(acc_default)
+        self.act_snow_accumulate.setEnabled(snow_default)
+        self.act_snow_accumulate.setStatusTip(
+            "Let snow pile up into mounds with avalanches on UI panels (off by default for calm background snow)"
+        )
+        self.act_snow_accumulate.toggled.connect(self._on_toggle_snow_accumulate)
+
+        self.act_snow_all_controls = self._winter_menu.addAction("Accumulate on All Controls")
         self.act_snow_all_controls.setCheckable(True)
         self.act_snow_all_controls.setChecked(self._load_ui_bool("winter_snowfall_all_controls", False))
-        self.act_snow_all_controls.setEnabled(snow_default)
+        self.act_snow_all_controls.setEnabled(snow_default and acc_default)
         self.act_snow_all_controls.setStatusTip(
             "Allow snow mounds to accumulate on every visible button, input field, and combo box"
         )
         self.act_snow_all_controls.toggled.connect(self._on_toggle_snow_all_controls)
 
-        self._blackhole_menu = themes_menu.addMenu("RMB Black Hole")
+        self._blackhole_menu = self._winter_menu.addMenu("RMB Black Hole")
         self._blackhole_menu.setEnabled(snow_default)
         self.act_blackhole_snow = self._blackhole_menu.addAction("Enable RMB Black Hole")
         self.act_blackhole_snow.setCheckable(True)
@@ -848,6 +1008,13 @@ class VoidBoxMainWindow(QMainWindow):
             lambda checked: self._save_ui_bool("update_notification_sound", checked)
         )
 
+        settings_menu.addSeparator()
+        self.act_report_bug = settings_menu.addAction("Found a bug?")
+        self.act_report_bug.setStatusTip("Open VoidBox GitHub Issues to report a bug or suggest a feature")
+        self.act_report_bug.triggered.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://github.com/ParityLock/VoidBox/issues"))
+        )
+
     @staticmethod
     def _load_ui_bool(key: str, default: bool = True) -> bool:
         try:
@@ -870,6 +1037,14 @@ class VoidBoxMainWindow(QMainWindow):
     def _load_show_vt_buttons(cls) -> bool:
         return cls._load_ui_bool("show_vt_quick_buttons", True)
 
+    def _safe_emit(self, signal: Any, *args: Any) -> None:
+        if getattr(self, "_closed", False):
+            return
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            self._closed = True
+
     def _start_update_check(self, manual: bool = False) -> None:
         if manual and self.statusBar() is not None:
             self.statusBar().showMessage("Checking GitHub Releases for updates...", 4000)
@@ -878,8 +1053,11 @@ class VoidBoxMainWindow(QMainWindow):
             from voidbox import __version__
             from voidbox.core.update_checker import check_latest_github_release
 
-            res = check_latest_github_release(__version__)
-            self._update_check_done.emit(res, manual)
+            try:
+                res = check_latest_github_release(__version__)
+            except Exception as exc:
+                res = {"status": "error", "current": __version__, "error": str(exc)}
+            self._safe_emit(self._update_check_done, res, manual)
 
         threading.Thread(target=_worker, name="VoidBox-UpdateCheck", daemon=True).start()
 
@@ -901,8 +1079,9 @@ class VoidBoxMainWindow(QMainWindow):
                     pass
             dlg = QDialog(self)
             dlg.setWindowTitle(f"VoidBox Update Available - {latest}")
-            dlg.resize(580, 420)
+            dlg.resize(600, 450)
             dlg.setStyleSheet(get_active_qss())
+            QTimer.singleShot(0, lambda: apply_windows_titlebar_theme(dlg))
             d_lay = QVBoxLayout(dlg)
             d_lay.setContentsMargins(14, 14, 14, 14)
             d_lay.setSpacing(10)
@@ -916,27 +1095,69 @@ class VoidBoxMainWindow(QMainWindow):
             sub.setObjectName("MutedLabel")
             d_lay.addWidget(sub)
 
-            changelog_box = QPlainTextEdit()
+            changelog_box = QTextBrowser()
             changelog_box.setReadOnly(True)
-            changelog_box.setFont(QFont("Consolas", 9))
+            changelog_box.setOpenExternalLinks(True)
             changelog_txt = str(res.get("changelog") or res.get("notes") or "").strip()
-            changelog_box.setPlainText(
-                changelog_txt or f"Release {latest} is ready on GitHub Releases:\n{url}"
+            changelog_box.setHtml(
+                _markdown_to_themed_html(
+                    changelog_txt or f"Release {latest} is ready on GitHub Releases:\n{url}",
+                    get_active_theme(),
+                )
             )
             d_lay.addWidget(changelog_box, 1)
 
             btn_row = QHBoxLayout()
             btn_row.addStretch(1)
             btn_later = self._make_button("Later", "Dismiss this update reminder")
-            btn_open = self._make_button("Open Release Page", f"Open {url} in your browser", "primary")
+            btn_open = self._make_button("Open Release Page", f"Open {url} in your browser")
+            already_staged = (
+                self._staged_update is not None
+                and str(self._staged_update.get("latest") or "") == latest
+            )
+            btn_update = self._make_button(
+                f"Restart to {latest}" if already_staged else "Update Now",
+                (
+                    f"VoidBox {latest} is already downloaded and verified -- restart now to apply"
+                    if already_staged
+                    else f"Download VoidBox {latest} in the background (progress shown in the bottom status bar) and restart when ready"
+                ),
+                "primary",
+            )
+            can_auto_update = already_staged or bool(res.get("asset_url") or res.get("zipball_url"))
+            btn_update.setEnabled(can_auto_update and not self._update_downloading)
+
+            action_choice = [""]
+
+            def _choose_open() -> None:
+                action_choice[0] = "open"
+                dlg.accept()
+
+            def _choose_update() -> None:
+                action_choice[0] = "update"
+                dlg.accept()
+
             btn_later.clicked.connect(dlg.reject)
-            btn_open.clicked.connect(dlg.accept)
+            btn_open.clicked.connect(_choose_open)
+            btn_update.clicked.connect(_choose_update)
+
             btn_row.addWidget(btn_later)
             btn_row.addWidget(btn_open)
+            btn_row.addWidget(btn_update)
             d_lay.addLayout(btn_row)
 
-            if dlg.exec_() == QDialog.Accepted:
+            try:
+                dlg.exec_()
+            finally:
+                dlg.deleteLater()
+
+            if action_choice[0] == "open":
                 QDesktopServices.openUrl(QUrl(url))
+            elif action_choice[0] == "update":
+                if already_staged:
+                    self._on_restart_to_update_clicked()
+                else:
+                    self._start_background_update(res)
             return
 
         if not manual:
@@ -959,6 +1180,137 @@ class VoidBoxMainWindow(QMainWindow):
                 "Update Check Failed",
                 f"Could not check GitHub Releases:\n{err}\n\nYou can check manually at:\n{url}",
             )
+
+    def _start_background_update(self, res: dict[str, Any]) -> None:
+        """Download and verify a release in the background while showing progress in the bottom status bar."""
+        if self._update_downloading:
+            return
+        latest = str(res.get("latest") or "update").strip()
+        self._update_target_version = latest
+        self._update_release_url = str(res.get("url") or "https://github.com/ParityLock/VoidBox/releases")
+        self._staged_update = None
+        self._update_cancel_requested = False
+        self._update_downloading = True
+
+        self._update_tray_label.setText(f"Downloading {latest}...")
+        self._update_tray_bar.setRange(0, 100)
+        self._update_tray_bar.setValue(0)
+        self._update_tray_bar.setVisible(True)
+        self._btn_update_restart.setVisible(False)
+        self._btn_update_cancel.setText("Cancel")
+        self._btn_update_cancel.setVisible(True)
+        self._update_tray.setVisible(True)
+        if self.statusBar() is not None:
+            self.statusBar().showMessage(f"Downloading VoidBox {latest} in the background...", 5000)
+
+        def _dl_worker() -> None:
+            from voidbox.core.update_checker import download_and_stage_update
+
+            try:
+                staged = download_and_stage_update(
+                    res,
+                    app_dir=get_app_dir(),
+                    on_progress=lambda d, t, s: self._safe_emit(
+                        self._update_dl_progress, int(d), int(t), str(s)
+                    ),
+                    cancel_check=lambda: self._update_cancel_requested,
+                )
+            except Exception as exc:
+                staged = {"ok": False, "error": str(exc)}
+            self._safe_emit(self._update_dl_done, staged)
+
+        threading.Thread(target=_dl_worker, name="VoidBox-SelfUpdate", daemon=True).start()
+
+    def _on_bg_update_progress(self, downloaded: int, total: int, stage: str) -> None:
+        if not self._update_downloading:
+            return
+        ver = self._update_target_version or "update"
+        if total > 0:
+            pct = max(0, min(100, int((downloaded * 100) / total)))
+            self._update_tray_bar.setRange(0, 100)
+            self._update_tray_bar.setValue(pct)
+            if total > 10000:
+                mb_d = downloaded / (1024 * 1024)
+                mb_t = total / (1024 * 1024)
+                self._update_tray_label.setText(f"Downloading {ver}: {mb_d:.1f}/{mb_t:.1f} MB ({pct}%)")
+            else:
+                self._update_tray_label.setText(f"{stage} ({pct}%)")
+        else:
+            self._update_tray_bar.setRange(0, 0)
+            self._update_tray_label.setText(f"{stage}")
+
+    def _on_bg_update_finished(self, staged: dict[str, Any]) -> None:
+        self._update_downloading = False
+        ver = self._update_target_version or "update"
+        if not staged.get("ok"):
+            err_msg = str(staged.get("error") or "Unknown update error")
+            self._update_tray.setVisible(False)
+            if self._update_cancel_requested:
+                if self.statusBar() is not None:
+                    self.statusBar().showMessage("Update download cancelled.", 4000)
+            else:
+                if self.statusBar() is not None:
+                    self.statusBar().showMessage(f"Update failed: {err_msg}", 6000)
+                QMessageBox.warning(
+                    self,
+                    "Update Failed",
+                    f"Could not complete automatic update:\n{err_msg}\n\nYou can download manually from:\n{self._update_release_url}",
+                )
+            return
+
+        self._staged_update = staged
+        self._update_tray_bar.setVisible(False)
+        self._update_tray_label.setText(f"VoidBox {ver} ready")
+        self._btn_update_restart.setText(f"Restart to {ver}")
+        self._btn_update_restart.setVisible(True)
+        self._btn_update_cancel.setText("Later")
+        self._btn_update_cancel.setVisible(True)
+        self._update_tray.setVisible(True)
+        if self.statusBar() is not None:
+            self.statusBar().showMessage(
+                f"VoidBox {ver} downloaded & SHA-256 verified. Click 'Restart to {ver}' whenever you're ready.",
+                10000,
+            )
+
+    def _on_restart_to_update_clicked(self) -> None:
+        staged = self._staged_update
+        if not staged:
+            return
+        try:
+            snap = self.controller.get_session_snapshot() or {}
+            if bool(snap.get("running", False)):
+                ans = QMessageBox.question(
+                    self,
+                    "Stop Active Session?",
+                    "An analysis session is currently running.\n\n"
+                    "Stop the session and restart VoidBox into the new version?",
+                    QMessageBox.Yes | QMessageBox.Cancel,
+                    QMessageBox.Yes,
+                )
+                if ans != QMessageBox.Yes:
+                    return
+                self.controller.stop_session()
+        except Exception:
+            pass
+
+        from voidbox.core.update_checker import launch_staged_update
+
+        try:
+            launched = launch_staged_update(staged)
+        except Exception as exc:
+            QMessageBox.warning(self, "Restart Failed", f"Could not launch updater:\n{exc}")
+            return
+        if launched:
+            self._btn_update_restart.setEnabled(False)
+            self._update_tray_label.setText("Restarting...")
+            QTimer.singleShot(120, self._quit_for_update)
+
+    def _on_cancel_or_dismiss_update(self) -> None:
+        if self._update_downloading:
+            self._update_cancel_requested = True
+            self._update_tray_label.setText("Cancelling...")
+        else:
+            self._update_tray.setVisible(False)
 
     def _on_toggle_vt_buttons(self, visible: bool) -> None:
         self.btn_vt_scan.setVisible(bool(visible))
@@ -1170,8 +1522,6 @@ class VoidBoxMainWindow(QMainWindow):
     def load_saved_report_json(self, report_path: str | Path) -> bool:
         """Load a previously exported report.json and populate all GUI views + Behavior Map."""
         import json as _json
-        from voidbox.core.behavior_graph import build_behavior_graph
-        from voidbox.core.models import SessionSummary
 
         p = Path(report_path)
         if not p.is_file():
@@ -1183,20 +1533,50 @@ class VoidBoxMainWindow(QMainWindow):
         if not isinstance(raw, dict) or "session_id" not in raw:
             return False
 
+        # Validate top-level scalar fields BEFORE mutating UI or entering replay mode
+        try:
+            sid = str(raw.get("session_id") or p.parent.name)
+            verdict = _coerce_verdict(raw.get("final_verdict", VerdictStatus.IDLE))
+            score = int(raw.get("final_score", 0) or 0)
+            reason = str(raw.get("verdict_reason") or "")
+            duration_ms = float(raw.get("duration_ms", 0.0) or 0.0)
+            is_admin = bool(raw.get("is_admin", False))
+            is_sandbox = bool(raw.get("is_sandbox", False))
+            raw_fake = raw.get("fake_net_requests")
+            fake_reqs = [r for r in raw_fake if isinstance(r, dict)] if isinstance(raw_fake, list) else []
+        except Exception:
+            return False
+
+        try:
+            return self._apply_loaded_report_dict(
+                raw, p, sid, verdict, score, reason, duration_ms, is_admin, is_sandbox, fake_reqs
+            )
+        except Exception:
+            self._replay_mode = False
+            self._replayed_summary = None
+            return False
+
+    def _apply_loaded_report_dict(
+        self,
+        raw: dict[str, Any],
+        p: Path,
+        sid: str,
+        verdict: VerdictStatus,
+        score: int,
+        reason: str,
+        duration_ms: float,
+        is_admin: bool,
+        is_sandbox: bool,
+        fake_reqs: list[dict[str, Any]],
+    ) -> bool:
+        from voidbox.core.behavior_graph import build_behavior_graph
+        from voidbox.core.models import SessionSummary
+
         self._replay_mode = True
         self._clear_session_views()
 
-        sid = str(raw.get("session_id") or p.parent.name)
         self._last_session_id = sid
         self.session_status_label.setText(f"Session (Loaded): {sid}")
-
-        verdict = _coerce_verdict(raw.get("final_verdict", VerdictStatus.IDLE))
-        score = int(raw.get("final_score", 0) or 0)
-        reason = str(raw.get("verdict_reason") or "")
-        duration_ms = float(raw.get("duration_ms", 0.0) or 0.0)
-        is_admin = bool(raw.get("is_admin", False))
-        is_sandbox = bool(raw.get("is_sandbox", False))
-        fake_reqs = list(raw.get("fake_net_requests") or [])
 
         self.verdict_banner.update_state(
             verdict=verdict,
@@ -1466,6 +1846,11 @@ class VoidBoxMainWindow(QMainWindow):
             ledges: list[tuple[QWidget, float]] = [(self.verdict_banner, 12.0)]
             seen_ids: set[int] = {id(self.verdict_banner)}
             for w in self.findChildren((QPushButton, QLineEdit, QComboBox)):
+                try:
+                    if w.window() is not self:
+                        continue
+                except RuntimeError:
+                    continue
                 wid = id(w)
                 if wid in seen_ids or not w.isVisible() or not w.isEnabled() or w.width() < 28:
                     continue
@@ -1532,7 +1917,8 @@ class VoidBoxMainWindow(QMainWindow):
         self._save_ui_bool("winter_snowfall_enabled", bool(enabled))
         self.act_faster_snow.setEnabled(bool(enabled))
         self.act_mouse_wind.setEnabled(bool(enabled))
-        self.act_snow_all_controls.setEnabled(bool(enabled))
+        self.act_snow_accumulate.setEnabled(bool(enabled))
+        self.act_snow_all_controls.setEnabled(bool(enabled) and self.act_snow_accumulate.isChecked())
         self._blackhole_menu.setEnabled(bool(enabled))
         if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
             self.snow_overlay.set_snow_enabled(bool(enabled))
@@ -1546,6 +1932,12 @@ class VoidBoxMainWindow(QMainWindow):
         self._save_ui_bool("winter_snowfall_mouse_wind", bool(enabled))
         if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
             self.snow_overlay.set_mouse_wind_enabled(bool(enabled))
+
+    def _on_toggle_snow_accumulate(self, enabled: bool) -> None:
+        self._save_ui_bool("winter_snowfall_accumulate", bool(enabled))
+        self.act_snow_all_controls.setEnabled(bool(enabled) and self.act_winter_snowfall.isChecked())
+        if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
+            self.snow_overlay.set_accumulate_enabled(bool(enabled))
 
     def _on_toggle_snow_all_controls(self, enabled: bool) -> None:
         self._save_ui_bool("winter_snowfall_all_controls", bool(enabled))
@@ -1576,7 +1968,7 @@ class VoidBoxMainWindow(QMainWindow):
                 anchor_x,
                 anchor_y,
                 get_active_theme(),
-                "You can disable Black Hole in Settings -> Themes",
+                "You can disable Black Hole in Settings -> Themes -> Winter",
             )
         except Exception:
             pass
@@ -1641,7 +2033,7 @@ class VoidBoxMainWindow(QMainWindow):
         theme_row.addWidget(cmb_theme, 1)
         lay.addLayout(theme_row)
 
-        chk_snow = QCheckBox("Winter Snowfall (calm snow mounds & avalanches, auto Nov 15 - Mar 15)")
+        chk_snow = QCheckBox("Winter Snowfall (calm background snow, auto Nov 15 - Mar 15)")
         chk_snow.setChecked(self.act_winter_snowfall.isChecked())
         lay.addWidget(chk_snow)
 
@@ -1706,7 +2098,7 @@ class VoidBoxMainWindow(QMainWindow):
                 anchor_x,
                 anchor_y,
                 get_active_theme(),
-                "Winter Snowfall is active -- you can disable it in Settings -> Themes",
+                "Winter Snowfall is active -- you can disable it in Settings -> Themes -> Winter",
                 duration_ms=6000,
             )
         except Exception:
@@ -1790,15 +2182,16 @@ class VoidBoxMainWindow(QMainWindow):
     def _build_file_target_tab(self) -> QWidget:
         tab = QWidget()
         grid = QGridLayout(tab)
-        grid.setContentsMargins(6, 4, 6, 4)
+        grid.setContentsMargins(8, 8, 8, 6)
         grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(4)
+        grid.setVerticalSpacing(10)
 
         self.file_path_edit = QLineEdit()
         self.file_path_edit.setObjectName("MonospaceInput")
         self.file_path_edit.setPlaceholderText(".exe, .ps1, .bat, .cmd, .vbs, .js, .hta, .py, .msi")
-        self.file_path_edit.setToolTip("Full path of the executable or script to analyze")
+        self.file_path_edit.setToolTip("Full path of the executable or script to analyze (or drag & drop a file anywhere)")
         self.file_path_edit.setClearButtonEnabled(True)
+        self.file_path_edit.textChanged.connect(self._on_target_file_text_changed)
         self.browse_file_btn = self._make_button("Browse...", "Pick the target file")
         self.browse_file_btn.setProperty("compact", True)
 
@@ -1832,9 +2225,98 @@ class VoidBoxMainWindow(QMainWindow):
         grid.addWidget(self.workdir_edit, 1, 3)
         grid.addWidget(self.browse_workdir_btn, 1, 4)
 
+        # Compact Drag & Drop + Instant SHA-256 preview bar
+        drop_bar = QFrame()
+        drop_bar.setObjectName("SubtleStrip")
+        db_lay = QHBoxLayout(drop_bar)
+        db_lay.setContentsMargins(8, 4, 6, 4)
+        db_lay.setSpacing(8)
+        self.target_info_label = QLabel(
+            "Drag && drop any sample file onto VoidBox to load it (instant SHA-256 preview)"
+        )
+        self.target_info_label.setObjectName("MutedLabel")
+        self.target_info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.btn_copy_sha256 = self._make_button("Copy SHA-256", "Copy the target file's SHA-256 hash to clipboard")
+        self.btn_copy_sha256.setProperty("compact", True)
+        self.btn_copy_sha256.setVisible(False)
+        self.btn_copy_sha256.clicked.connect(self._on_copy_target_sha256)
+        db_lay.addWidget(self.target_info_label, 1)
+        db_lay.addWidget(self.btn_copy_sha256)
+        grid.addWidget(drop_bar, 2, 0, 1, 5)
+
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 2)
+        grid.setRowStretch(3, 1)
         return tab
+
+    def _on_target_file_text_changed(self, text: str) -> None:
+        raw = (text or "").strip().strip('"')
+        p = Path(raw) if raw else None
+        if p is None or not p.is_file():
+            self._current_target_sha256 = ""
+            self.btn_copy_sha256.setVisible(False)
+            self.target_info_label.setText(
+                "Drag && drop any sample file onto VoidBox to load it (instant SHA-256 preview)"
+            )
+            return
+        try:
+            import hashlib
+
+            size_b = p.stat().st_size
+            size_str = (
+                f"{size_b / (1024 * 1024):.2f} MB"
+                if size_b >= 1024 * 1024
+                else (f"{size_b / 1024:.1f} KB" if size_b >= 1024 else f"{size_b} B")
+            )
+            if size_b <= 32 * 1024 * 1024:
+                h = hashlib.sha256()
+                with p.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                digest = h.hexdigest()
+                self._current_target_sha256 = digest
+                self.target_info_label.setText(f"SHA-256: {digest}  ({size_str})")
+                self.btn_copy_sha256.setVisible(True)
+            else:
+                self._current_target_sha256 = ""
+                self.btn_copy_sha256.setVisible(False)
+                self.target_info_label.setText(f"Selected: {p.name} ({size_str} -- hash computed on launch)")
+        except Exception:
+            self._current_target_sha256 = ""
+            self.btn_copy_sha256.setVisible(False)
+
+    def _on_copy_target_sha256(self) -> None:
+        if not self._current_target_sha256:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._current_target_sha256)
+        if self.statusBar() is not None:
+            self.statusBar().showMessage(f"Copied SHA-256: {self._current_target_sha256[:16]}...", 4000)
+
+    def dragEnterEvent(self, event: Any) -> None:  # noqa: N802
+        mime = event.mimeData() if event is not None else None
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile() and Path(url.toLocalFile()).is_file():
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: Any) -> None:  # noqa: N802
+        mime = event.mimeData() if event is not None else None
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    local_path = url.toLocalFile()
+                    if Path(local_path).is_file():
+                        self.target_mode_tabs.setCurrentIndex(0)
+                        self.file_path_edit.setText(local_path)
+                        if self.statusBar() is not None:
+                            self.statusBar().showMessage(f"Loaded target via Drag & Drop: {Path(local_path).name}", 4000)
+                        event.acceptProposedAction()
+                        return
+        super().dropEvent(event)
     def _build_timeline_verdict_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -2663,9 +3145,9 @@ class VoidBoxMainWindow(QMainWindow):
         def _worker() -> None:
             try:
                 summary = self.controller.stop_session()
-                self._stop_done.emit(summary, "")
+                self._safe_emit(self._stop_done, summary, "")
             except Exception as exc:
-                self._stop_done.emit(None, str(exc))
+                self._safe_emit(self._stop_done, None, str(exc))
 
         threading.Thread(target=_worker, name="VoidBox-StopSession", daemon=True).start()
 
@@ -2834,6 +3316,13 @@ class VoidBoxMainWindow(QMainWindow):
     def _on_dump_memory_clicked(self) -> None:
         if self._dump_in_progress:
             return
+        if self._replay_mode:
+            QMessageBox.information(
+                self,
+                "Loaded Report Mode",
+                "Memory scanning is only available during an active analysis session.",
+            )
+            return
         self._dump_in_progress = True
         self.btn_dump_memory.setEnabled(False)
         self.statusBar().showMessage("Scanning target process memory...")
@@ -2841,9 +3330,9 @@ class VoidBoxMainWindow(QMainWindow):
         def _worker() -> None:
             try:
                 results = list(self.controller.dump_memory_now() or [])
-                self._dump_done.emit(results, "")
+                self._safe_emit(self._dump_done, results, "")
             except Exception as exc:
-                self._dump_done.emit([], str(exc))
+                self._safe_emit(self._dump_done, [], str(exc))
 
         threading.Thread(target=_worker, name="VoidBox-MemDump", daemon=True).start()
 
@@ -2861,6 +3350,9 @@ class VoidBoxMainWindow(QMainWindow):
 
     def _on_mem_filter_changed(self) -> None:
         self._last_dumps_sig = None
+        if self._replay_mode and self._replayed_summary is not None:
+            self._render_memory_dumps(list(getattr(self._replayed_summary, "memory_dumps", []) or []))
+            return
         self._on_poll_tick()
 
     # --- Event Drain & Snapshot Refresh ---
@@ -3831,6 +4323,13 @@ class VoidBoxMainWindow(QMainWindow):
 
     # --- Clean Shutdown ---
 
+    def _quit_for_update(self) -> None:
+        """Close the main window cleanly so the detached updater can swap files and relaunch."""
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         running = False
         try:
@@ -3866,6 +4365,8 @@ class VoidBoxMainWindow(QMainWindow):
                 except Exception:
                     pass
 
+        self._closed = True
+        self._update_cancel_requested = True
         if hasattr(self, "snow_overlay") and self.snow_overlay is not None:
             self.snow_overlay.set_snow_enabled(False)
         self._poll_timer.stop()

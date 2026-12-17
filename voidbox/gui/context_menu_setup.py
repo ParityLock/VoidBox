@@ -77,10 +77,11 @@ def resolve_launch_prefix_and_icon(base_dir: Optional[Path] = None) -> tuple[str
         return f'"{exe_beside}"', f"{exe_beside},0"
 
     main_py = root / "main.py"
-    pyw = shutil.which("pythonw.exe")
-    if not pyw:
-        cand = Path(sys.executable).with_name("pythonw.exe")
-        pyw = str(cand) if cand.is_file() else sys.executable
+    cand = Path(sys.executable).with_name("pythonw.exe")
+    if cand.is_file():
+        pyw = str(cand)
+    else:
+        pyw = shutil.which("pythonw.exe") or sys.executable
     ico = root / "assets" / "voidbox.ico"
     meipass = get_meipass_dir()
     if not ico.is_file() and meipass is not None:
@@ -152,13 +153,16 @@ def apply_context_menu_selection(selected_keys: set[str], base_dir: Optional[Pat
         full_key = f"{_SHELL_BASE}\\{key_name}"
         if key_name in selected_keys:
             cmd = f"{prefix} {item['args']}".strip()
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, full_key) as k:
-                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, item["label"])
-                winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_str)
-                winreg.SetValueEx(k, "MultiSelectModel", 0, winreg.REG_SZ, "Player")
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{full_key}\\command") as ck:
-                winreg.SetValueEx(ck, "", 0, winreg.REG_SZ, cmd)
-            installed_count += 1
+            try:
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, full_key) as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, item["label"])
+                    winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_str)
+                    winreg.SetValueEx(k, "MultiSelectModel", 0, winreg.REG_SZ, "Player")
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{full_key}\\command") as ck:
+                    winreg.SetValueEx(ck, "", 0, winreg.REG_SZ, cmd)
+                installed_count += 1
+            except OSError:
+                continue
         else:
             if _delete_reg_tree(winreg.HKEY_CURRENT_USER, full_key):
                 removed_count += 1

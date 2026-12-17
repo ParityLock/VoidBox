@@ -961,15 +961,21 @@ class NetworkAndDnsMonitor(BaseMonitor):
                 details=details,
             )
 
-    def _fetch_tracked_raw_connections(self, tracked_pids: set[int]) -> list[object]:
+    def _fetch_tracked_raw_connections(self, tracked_pids: set[int]) -> list[tuple[int, object]]:
         try:
-            return list(psutil.net_connections(kind="inet"))
+            out: list[tuple[int, object]] = []
+            for conn in psutil.net_connections(kind="inet"):
+                pid = getattr(conn, "pid", None)
+                if pid is not None and pid in tracked_pids:
+                    out.append((int(pid), conn))
+            return out
         except Exception as exc:
-            per_pid_conns: list[object] = []
+            per_pid_conns: list[tuple[int, object]] = []
             any_succeeded = False
             for pid in list(tracked_pids):
                 try:
-                    per_pid_conns.extend(psutil.Process(pid).net_connections(kind="inet"))
+                    for conn in psutil.Process(pid).net_connections(kind="inet"):
+                        per_pid_conns.append((int(pid), conn))
                     any_succeeded = True
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
@@ -999,9 +1005,8 @@ class NetworkAndDnsMonitor(BaseMonitor):
         now_mono = time.monotonic()
         if now_mono - self._last_conn_dns_sync >= 0.15:
             with self._lock:
-                for raw in raw_conns:
-                    pid = getattr(raw, "pid", None)
-                    if pid is None or pid not in tracked_pids:
+                for pid, raw in raw_conns:
+                    if pid not in tracked_pids:
                         continue
                     r_ip, r_port = _extract_addr(getattr(raw, "raddr", None))
                     if not r_ip:
@@ -1023,9 +1028,8 @@ class NetworkAndDnsMonitor(BaseMonitor):
         pending_events: list[tuple[Severity, str, int, str, str, str, dict[str, object]]] = []
 
         with self._lock:
-            for raw in raw_conns:
-                pid = getattr(raw, "pid", None)
-                if pid is None or pid not in tracked_pids:
+            for pid, raw in raw_conns:
+                if pid not in tracked_pids:
                     continue
 
                 proto = _conn_proto_name(getattr(raw, "type", None))

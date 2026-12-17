@@ -23,7 +23,7 @@ from typing import Callable, Optional
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
-from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt5.QtWidgets import QApplication, QPushButton, QStatusBar, QWidget
 
 
 def is_winter_season(today: Optional[date] = None) -> bool:
@@ -44,7 +44,7 @@ class SpeechBubbleHint(QWidget):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self._text = "You can disable Black Hole in Settings -> Themes"
+        self._text = "You can disable Black Hole in Settings -> Themes -> Winter"
         self._theme_id = "dark"
         self._arrow_x = 34
         self._hide_timer = QTimer(self)
@@ -276,6 +276,7 @@ class SnowOverlayWidget(QWidget):
         self._get_ledge_widgets = get_ledge_widgets
         self._on_blackhole_used = on_blackhole_used
         self._enabled: bool = False
+        self._accumulate_enabled: bool = False
         self._faster_snow: bool = False
         self._mouse_wind_enabled: bool = True
         self._blackhole_enabled: bool = False
@@ -285,8 +286,10 @@ class SnowOverlayWidget(QWidget):
         self._ledges: dict[int, _SnowLedge] = {}
         self._tick_count: int = 0
         self._frost_widget: Optional[QWidget] = None
-        self._frost_cache_key: Optional[tuple[int, int, bool]] = None
-        self._frost_pixmap: Optional[QPixmap] = None
+        self._frost_cache: dict[tuple[int, int, bool, str, int], QPixmap] = {}
+        self._frost_buttons: list[QPushButton] = []
+        self._frost_levels: dict[int, float] = {}
+        self._frost_seeds: dict[int, int] = {}
 
         # Mouse wind state
         self._last_mouse_pos: Optional[QPointF] = None
@@ -317,6 +320,15 @@ class SnowOverlayWidget(QWidget):
 
     def is_snow_enabled(self) -> bool:
         return self._enabled
+
+    def set_accumulate_enabled(self, enabled: bool) -> None:
+        self._accumulate_enabled = bool(enabled)
+        if not self._accumulate_enabled:
+            self._ledges.clear()
+        elif self._enabled:
+            self._refresh_ledges()
+        if self._enabled:
+            self.update()
 
     def set_faster_snow(self, faster: bool) -> None:
         self._faster_snow = bool(faster)
@@ -349,14 +361,87 @@ class SnowOverlayWidget(QWidget):
         return 1.10 if self._faster_snow else 0.68
 
     def set_frostbite_widget(self, widget: Optional[QWidget]) -> None:
-        """Attach a hero button (e.g. Start Analysis) to receive crystalline frostbite edges while snow is active."""
+        """Attach the hero button (e.g. Start Analysis) for baseline + extra-frozen frostbite."""
         self._frost_widget = widget
-        self._frost_cache_key = None
-        self._frost_pixmap = None
+        self._frost_cache.clear()
+
+    def _refresh_frost_buttons(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            self._frost_buttons.clear()
+            return
+        btns: list[QPushButton] = []
+        for btn in parent.findChildren(QPushButton):
+            try:
+                # Never track buttons inside child QDialog / QMessageBox popups (they get deleted on close!)
+                if btn.window() is not parent:
+                    continue
+            except RuntimeError:
+                continue
+            # Skip tiny status-bar helper buttons
+            p = btn.parentWidget()
+            in_status = False
+            while p is not None and p is not parent:
+                if isinstance(p, QStatusBar):
+                    in_status = True
+                    break
+                p = p.parentWidget()
+            if in_status:
+                continue
+            btns.append(btn)
+        self._frost_buttons = btns
+        # Initialize newly discovered buttons immediately to their target state (no startup fade!)
+        alive_ids: set[int] = set()
+        for btn in btns:
+            bid = id(btn)
+            alive_ids.add(bid)
+            if bid not in self._frost_seeds:
+                # Unique organic frost seed per button (randomized per session so every button is distinct)
+                self._frost_seeds[bid] = random.randint(1000, 999999)
+            if bid not in self._frost_levels:
+                if btn is self._frost_widget:
+                    self._frost_levels[bid] = 0.65 if btn.isEnabled() else 1.0
+                else:
+                    self._frost_levels[bid] = 0.0 if btn.isEnabled() else 1.0
+        for stale_id in [k for k in self._frost_levels if k not in alive_ids]:
+            self._frost_levels.pop(stale_id, None)
+            self._frost_seeds.pop(stale_id, None)
+
+    def _step_frost_fades(self) -> None:
+        """Smoothly fade frostbite in/out whenever a button transitions between enabled and disabled."""
+        step_rate = 0.065  # ~0.45s smooth transition at 30 FPS
+        alive: list[QPushButton] = []
+        for btn in self._frost_buttons:
+            try:
+                enabled = btn.isEnabled()
+            except RuntimeError:
+                self._frost_levels.pop(id(btn), None)
+                continue
+            alive.append(btn)
+            bid = id(btn)
+            if btn is self._frost_widget:
+                target = 0.65 if enabled else 1.0
+            else:
+                target = 0.0 if enabled else 1.0
+            cur = self._frost_levels.get(bid, target)
+            if abs(cur - target) <= step_rate:
+                self._frost_levels[bid] = target
+            elif cur < target:
+                self._frost_levels[bid] = cur + step_rate
+            else:
+                self._frost_levels[bid] = cur - step_rate
+        if len(alive) != len(self._frost_buttons):
+            self._frost_buttons = alive
 
     @staticmethod
-    def _build_frost_pixmap(w: int, h: int, light_mode: bool) -> QPixmap:
-        """Generate subtle crystalline frostbite strictly on the top-right and bottom-left corners."""
+    def _build_frost_pixmap(
+        w: int,
+        h: int,
+        light_mode: bool,
+        variant: str = "hero",
+        seed: int = 1552026,
+    ) -> QPixmap:
+        """Generate unique organic Antigravity-style crystalline frostbite on top-right & bottom-left corners."""
         pix = QPixmap(w, h)
         pix.fill(Qt.transparent)
         p = QPainter(pix)
@@ -367,93 +452,172 @@ class SnowOverlayWidget(QWidget):
         p.setClipPath(clip)
 
         if light_mode:
-            mist_rgb = (240, 249, 255)
+            mist_rgb = (210, 232, 250)
             vein_rgb = (255, 255, 255)
+            rim_rgb = (180, 215, 245)
         else:
-            mist_rgb = (214, 240, 255)
-            vein_rgb = (242, 250, 255)
+            mist_rgb = (195, 228, 252)
+            vein_rgb = (238, 248, 255)
+            rim_rgb = (190, 224, 252)
 
-        # Compact corner span so the frost never encroaches on the centered button label
-        corner_r = max(14.0, min(float(w) * 0.21, 28.0))
+        is_disabled = variant == "disabled"
+        is_extra = variant == "hero_extra"
+        rng = random.Random(seed + (17 if is_disabled else (31 if is_extra else 0)))
 
-        # 1. Soft icy corner glow strictly at top-right and bottom-left
+        # Subtle frosted-glass veil on disabled buttons / extra-frozen Start Analysis
+        if is_disabled:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], rng.randint(11, 18) if not light_mode else 24))
+            p.drawRect(QRectF(0.0, 0.0, float(w), float(h)))
+        elif is_extra:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 22))
+            p.drawRect(QRectF(0.0, 0.0, float(w), float(h)))
+
+        # Asymmetric corner spans per button so no two buttons look identical
+        if is_extra:
+            base_r = max(18.0, min(float(w) * 0.29, 40.0))
+        elif is_disabled:
+            base_r = max(12.0, min(float(w) * 0.25, 27.0))
+        else:
+            base_r = max(14.0, min(float(w) * 0.22, 29.0))
+        tr_r = base_r * rng.uniform(0.82, 1.22)
+        bl_r = base_r * rng.uniform(0.82, 1.22)
+
+        # 1. Soft icy corner mist strictly at top-right and bottom-left (varied intensity)
         p.setPen(Qt.NoPen)
-        for cx, cy in ((float(w), 0.0), (0.0, float(h))):
-            cg = QRadialGradient(QPointF(cx, cy), corner_r)
-            cg.setColorAt(0.0, QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], 95))
-            cg.setColorAt(0.48, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 32))
+        glow_base = 80 if is_disabled else (106 if is_extra else 90)
+        for cx, cy, cr in ((float(w), 0.0, tr_r), (0.0, float(h), bl_r)):
+            ga = int(glow_base * rng.uniform(0.82, 1.15))
+            cg = QRadialGradient(QPointF(cx, cy), cr)
+            cg.setColorAt(0.0, QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], min(220, ga)))
+            cg.setColorAt(0.45, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], int(ga * 0.34)))
             cg.setColorAt(1.0, QColor(mist_rgb[0], mist_rgb[1], mist_rgb[2], 0))
             p.setBrush(cg)
-            p.drawEllipse(QPointF(cx, cy), corner_r, corner_r)
+            p.drawEllipse(QPointF(cx, cy), cr, cr)
 
-        # 2. Delicate short dendritic ice veins from top-right and bottom-left corners only
-        rng = random.Random(1552026)
-
+        # 2. Antigravity-style sharp crystalline frost needles & branching ice veins (randomized angles/counts)
         def _draw_branch(x0: float, y0: float, angle: float, length: float, depth: int, alpha: int) -> None:
-            if depth <= 0 or length < 2.2 or alpha < 18:
+            if depth <= 0 or length < 1.9 or alpha < 16:
                 return
             x1 = x0 + math.cos(angle) * length
             y1 = y0 + math.sin(angle) * length
-            p.setPen(QPen(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], alpha), 0.6 if depth >= 2 else 0.42))
+            p.setPen(QPen(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], alpha), 0.56 if depth >= 2 else 0.36))
             p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
             for sign in (-1.0, 1.0):
                 if rng.random() < 0.78:
-                    sub_ang = angle + sign * rng.uniform(0.40, 0.85)
-                    _draw_branch(x1, y1, sub_ang, length * rng.uniform(0.50, 0.68), depth - 1, int(alpha * 0.68))
+                    sub_ang = angle + sign * rng.uniform(0.32, 0.88)
+                    _draw_branch(x1, y1, sub_ang, length * rng.uniform(0.46, 0.70), depth - 1, int(alpha * 0.66))
 
-        roots = [
-            # Top-right corner
-            (float(w) - 0.5, 0.5, math.pi * 0.78, corner_r * 0.36),
-            (float(w) - corner_r * 0.30, 0.5, math.pi * 0.62, corner_r * 0.28),
-            (float(w) - 0.5, corner_r * 0.30, math.pi * 0.90, corner_r * 0.26),
-            # Bottom-left corner
-            (0.5, float(h) - 0.5, -math.pi * 0.22, corner_r * 0.36),
-            (corner_r * 0.30, float(h) - 0.5, -math.pi * 0.38, corner_r * 0.28),
-            (0.5, float(h) - corner_r * 0.30, -math.pi * 0.10, corner_r * 0.26),
-        ]
-        for rx, ry, rang, rlen in roots:
-            _draw_branch(rx, ry, rang, rlen, depth=2, alpha=130)
+        vein_alpha = 115 if is_disabled else (142 if is_extra else 128)
+        depth_v = 3 if is_extra else 2
+        n_tr = rng.randint(3, 5)
+        n_bl = rng.randint(3, 5)
+        # Top-right randomized roots along top & right edges near the corner
+        for _ in range(n_tr):
+            if rng.random() < 0.55:
+                rx = float(w) - rng.uniform(0.5, tr_r * 0.62)
+                ry = 0.5
+                rang = rng.uniform(math.pi * 0.52, math.pi * 0.86)
+            else:
+                rx = float(w) - 0.5
+                ry = rng.uniform(0.5, min(float(h) * 0.58, tr_r * 0.62))
+                rang = rng.uniform(math.pi * 0.72, math.pi * 1.06)
+            _draw_branch(rx, ry, rang, tr_r * rng.uniform(0.22, 0.42), depth=depth_v, alpha=int(vein_alpha * rng.uniform(0.82, 1.12)))
+        # Bottom-left randomized roots along bottom & left edges near the corner
+        for _ in range(n_bl):
+            if rng.random() < 0.55:
+                rx = rng.uniform(0.5, bl_r * 0.62)
+                ry = float(h) - 0.5
+                rang = rng.uniform(-math.pi * 0.48, -math.pi * 0.14)
+            else:
+                rx = 0.5
+                ry = float(h) - rng.uniform(0.5, min(float(h) * 0.58, bl_r * 0.62))
+                rang = rng.uniform(-math.pi * 0.28, math.pi * 0.06)
+            _draw_branch(rx, ry, rang, bl_r * rng.uniform(0.22, 0.42), depth=depth_v, alpha=int(vein_alpha * rng.uniform(0.82, 1.12)))
 
-        # 3. Sparse fine hoarfrost crystal dots clustered strictly in those 2 corners
+        # 3. Fine hoarfrost crystal dust clustered organically in top-right and bottom-left corners
         p.setPen(Qt.NoPen)
-        for cx, cy, dx_sign, dy_sign in ((float(w), 0.0, -1.0, 1.0), (0.0, float(h), 1.0, -1.0)):
-            for _ in range(22):
-                dist_f = (rng.random() ** 1.9) * corner_r * 0.92
-                ang = rng.uniform(0.05, math.pi * 0.45)
+        dot_base = 28 if is_extra else (19 if is_disabled else 22)
+        for cx, cy, dx_sign, dy_sign, cr in (
+            (float(w), 0.0, -1.0, 1.0, tr_r),
+            (0.0, float(h), 1.0, -1.0, bl_r),
+        ):
+            for _ in range(rng.randint(dot_base - 4, dot_base + 5)):
+                dist_f = (rng.random() ** rng.uniform(1.65, 2.15)) * cr * 0.96
+                ang = rng.uniform(0.03, math.pi * 0.47)
                 px = cx + dx_sign * math.cos(ang) * dist_f
                 py = cy + dy_sign * math.sin(ang) * dist_f
-                rad = rng.uniform(0.45, 1.05) * (1.0 - 0.35 * (dist_f / corner_r))
-                al = int(rng.randint(75, 185) * (1.0 - 0.75 * (dist_f / corner_r)))
-                p.setBrush(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], max(15, al)))
+                rad = rng.uniform(0.38, 1.05) * (1.0 - 0.35 * (dist_f / cr))
+                al = int(rng.randint(65, 190) * (1.0 - 0.72 * (dist_f / cr)))
+                p.setBrush(QColor(vein_rgb[0], vein_rgb[1], vein_rgb[2], max(14, al)))
                 p.drawEllipse(QPointF(px, py), rad, rad)
+
+        # 4. Crisp subtle frosty corner rim on disabled/frozen buttons
+        if is_disabled or is_extra:
+            p.setBrush(Qt.NoBrush)
+            rim_grad = QLinearGradient(0.0, float(h), float(w), 0.0)
+            rim_grad.setColorAt(0.0, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 125))
+            rim_grad.setColorAt(0.32, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 20))
+            rim_grad.setColorAt(0.68, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 20))
+            rim_grad.setColorAt(1.0, QColor(rim_rgb[0], rim_rgb[1], rim_rgb[2], 125))
+            p.setPen(QPen(rim_grad, 1.0))
+            p.drawRoundedRect(QRectF(0.7, 0.7, max(1.0, w - 1.4), max(1.0, h - 1.4)), 5.8, 5.8)
 
         p.end()
         return pix
 
+    def _get_cached_frost(self, w: int, h: int, variant: str, seed: int) -> QPixmap:
+        key = (w, h, self._light_mode, variant, seed)
+        pix = self._frost_cache.get(key)
+        if pix is None:
+            if len(self._frost_cache) > 96:
+                self._frost_cache.clear()
+            pix = self._build_frost_pixmap(w, h, self._light_mode, variant, seed)
+            self._frost_cache[key] = pix
+        return pix
+
     def _draw_frostbite_effect(self, painter: QPainter) -> None:
-        wgt = self._frost_widget
         parent = self.parentWidget()
-        if wgt is None or parent is None or not wgt.isVisible():
+        if parent is None:
             return
-        fw, fh = wgt.width(), wgt.height()
-        if fw < 24 or fh < 14:
-            return
-        try:
-            top_left = wgt.mapTo(parent, QPoint(0, 0))
-        except Exception:
-            return
-        key = (fw, fh, self._light_mode)
-        if self._frost_pixmap is None or self._frost_cache_key != key:
-            self._frost_pixmap = self._build_frost_pixmap(fw, fh, self._light_mode)
-            self._frost_cache_key = key
-        painter.save()
-        # Fade frostbite naturally when the button is disabled (e.g. during an active analysis run)
-        painter.setOpacity(1.0 if wgt.isEnabled() else 0.22)
-        painter.drawPixmap(top_left, self._frost_pixmap)
-        painter.restore()
+        for btn in list(self._frost_buttons):
+            try:
+                if not btn.isVisible():
+                    continue
+                fw, fh = btn.width(), btn.height()
+                if fw < 24 or fh < 14:
+                    continue
+                top_left = btn.mapTo(parent, QPoint(0, 0))
+            except RuntimeError:
+                continue
+            except Exception:
+                continue
+            bid = id(btn)
+            level = self._frost_levels.get(bid, 0.0)
+            if level <= 0.01:
+                continue
+            seed = self._frost_seeds.get(bid, 1552026)
+            painter.save()
+            if btn is self._frost_widget:
+                # Baseline Start Analysis frost + smooth extra freeze when pressed/disabled
+                base_pix = self._get_cached_frost(fw, fh, "hero", seed)
+                painter.setOpacity(min(1.0, level / 0.65))
+                painter.drawPixmap(top_left, base_pix)
+                if level > 0.66:
+                    extra_alpha = min(1.0, (level - 0.65) / 0.35)
+                    extra_pix = self._get_cached_frost(fw, fh, "hero_extra", seed)
+                    painter.setOpacity(extra_alpha)
+                    painter.drawPixmap(top_left, extra_pix)
+            else:
+                dis_pix = self._get_cached_frost(fw, fh, "disabled", seed)
+                painter.setOpacity(level)
+                painter.drawPixmap(top_left, dis_pix)
+            painter.restore()
 
     def set_light_theme(self, is_light: bool) -> None:
         self._light_mode = bool(is_light)
+        self._frost_cache.clear()
         if self._enabled:
             self.update()
 
@@ -467,7 +631,11 @@ class SnowOverlayWidget(QWidget):
         app = QApplication.instance()
         if enabled:
             self.sync_to_parent()
-            self._refresh_ledges()
+            self._refresh_frost_buttons()
+            if self._accumulate_enabled:
+                self._refresh_ledges()
+            else:
+                self._ledges.clear()
             self._seed_initial_flakes()
             if app is not None and not self._filter_installed:
                 app.installEventFilter(self)
@@ -816,16 +984,26 @@ class SnowOverlayWidget(QWidget):
             return
 
         self._tick_count += 1
-        if self._tick_count % 15 == 0:
-            self._refresh_ledges()
+        # Release black hole if RMB was released over a top-level context menu (missed by eventFilter)
+        if self._blackhole_active and not (QApplication.mouseButtons() & Qt.RightButton):
+            self._release_blackhole()
+        if self._tick_count % 30 == 0:
+            self._refresh_frost_buttons()
+        self._step_frost_fades()
+        if self._accumulate_enabled:
+            if self._tick_count % 15 == 0:
+                self._refresh_ledges()
+        elif self._ledges:
+            self._ledges.clear()
 
         if self._blackhole_active:
             self._blackhole_charge = min(1.0, self._blackhole_charge + 0.08)
-            self._apply_blackhole_to_ledges()
+            if self._accumulate_enabled:
+                self._apply_blackhole_to_ledges()
             # Decay stored launch velocity gently if user stops moving while holding RMB
             self._bh_vx *= 0.88
             self._bh_vy *= 0.88
-        else:
+        elif self._accumulate_enabled:
             self._apply_mouse_wind_to_ledges()
 
         # Maintain steady ambient snowfall
@@ -836,7 +1014,7 @@ class SnowOverlayWidget(QWidget):
             for _ in range(spawn_n):
                 self._flakes.append(self._make_ambient_flake(w, y=-random.uniform(2.0, 12.0)))
 
-        ledges = list(self._ledges.values())
+        ledges = list(self._ledges.values()) if self._accumulate_enabled else []
         wind_active = (
             self._mouse_wind_enabled
             and (not self._blackhole_active)
@@ -909,7 +1087,7 @@ class SnowOverlayWidget(QWidget):
                 f.x = -8.0
 
             landed = False
-            if f.no_stick_ticks == 0 and f.vy > 0.0 and not f.heavy and not bh_active:
+            if self._accumulate_enabled and f.no_stick_ticks == 0 and f.vy > 0.0 and not f.heavy and not bh_active:
                 for ledge in ledges:
                     if ledge.x <= f.x <= ledge.x + ledge.width:
                         b_idx = ledge.bin_index(f.x)
@@ -949,7 +1127,7 @@ class SnowOverlayWidget(QWidget):
 
         self._flakes = next_flakes
 
-        if self._tick_count % 6 == 0:
+        if self._accumulate_enabled and self._tick_count % 6 == 0:
             for ledge in ledges:
                 ledge.smooth_step()
 
@@ -985,37 +1163,38 @@ class SnowOverlayWidget(QWidget):
         # 0. Draw frostbitten crystalline side edges on the Start Analysis button
         self._draw_frostbite_effect(painter)
 
-        # 1. Draw only real localized snow mounds (never a flat line across empty ledge space!)
-        for ledge in self._ledges.values():
-            segments = ledge.get_mound_segments(min_h=0.35)
-            if not segments:
-                continue
-            base_y = float(ledge.y) + 0.5
-            grad = QLinearGradient(0.0, base_y - ledge.max_height, 0.0, base_y)
-            grad.setColorAt(0.0, drift_top)
-            grad.setColorAt(1.0, drift_bot)
-            painter.setPen(QPen(rim_col, 0.75))
-            painter.setBrush(grad)
+        # 1. Draw only real localized snow mounds when UI accumulation is enabled
+        if self._accumulate_enabled:
+            for ledge in self._ledges.values():
+                segments = ledge.get_mound_segments(min_h=0.35)
+                if not segments:
+                    continue
+                base_y = float(ledge.y) + 0.5
+                grad = QLinearGradient(0.0, base_y - ledge.max_height, 0.0, base_y)
+                grad.setColorAt(0.0, drift_top)
+                grad.setColorAt(1.0, drift_bot)
+                painter.setPen(QPen(rim_col, 0.75))
+                painter.setBrush(grad)
 
-            for s_idx, e_idx in segments:
-                left_x = float(ledge.x) + max(0.0, (s_idx - 0.5) * ledge.CELL_W)
-                right_x = float(ledge.x) + min(float(ledge.width), (e_idx + 1.5) * ledge.CELL_W)
-                pts: list[tuple[float, float]] = [(left_x, base_y)]
-                for i in range(s_idx, e_idx + 1):
-                    px = float(ledge.x) + (i + 0.5) * ledge.CELL_W
-                    py = base_y - min(ledge.max_height + 2.0, ledge.heights[i])
-                    pts.append((px, py))
-                pts.append((right_x, base_y))
+                for s_idx, e_idx in segments:
+                    left_x = float(ledge.x) + max(0.0, (s_idx - 0.5) * ledge.CELL_W)
+                    right_x = float(ledge.x) + min(float(ledge.width), (e_idx + 1.5) * ledge.CELL_W)
+                    pts: list[tuple[float, float]] = [(left_x, base_y)]
+                    for i in range(s_idx, e_idx + 1):
+                        px = float(ledge.x) + (i + 0.5) * ledge.CELL_W
+                        py = base_y - min(ledge.max_height + 2.0, ledge.heights[i])
+                        pts.append((px, py))
+                    pts.append((right_x, base_y))
 
-                path = QPainterPath()
-                path.moveTo(pts[0][0], pts[0][1])
-                for i in range(1, len(pts)):
-                    mx = (pts[i - 1][0] + pts[i][0]) * 0.5
-                    my = (pts[i - 1][1] + pts[i][1]) * 0.5
-                    path.quadTo(pts[i - 1][0], pts[i - 1][1], mx, my)
-                path.lineTo(pts[-1][0], pts[-1][1])
-                path.closeSubpath()
-                painter.drawPath(path)
+                    path = QPainterPath()
+                    path.moveTo(pts[0][0], pts[0][1])
+                    for i in range(1, len(pts)):
+                        mx = (pts[i - 1][0] + pts[i][0]) * 0.5
+                        my = (pts[i - 1][1] + pts[i][1]) * 0.5
+                        path.quadTo(pts[i - 1][0], pts[i - 1][1], mx, my)
+                    path.lineTo(pts[-1][0], pts[-1][1])
+                    path.closeSubpath()
+                    painter.drawPath(path)
 
         # 2. Subtle mini black-hole gravity ring while RMB is held (stronger glow in Ascend mode)
         if self._blackhole_active and self._blackhole_pos is not None and self._blackhole_charge > 0.05:
